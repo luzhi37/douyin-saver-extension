@@ -6,6 +6,12 @@ import { dialog } from "./dialog.js";
 
 const n = (v) => Number(v || 0).toLocaleString("zh-CN");
 
+// 行首右上角的紧凑指标：已处理 / 总数（无总数时只报已处理数）
+const ratio = (d) => {
+  const cur = n(d.collected ?? d.processed);
+  return Number(d.total) > 0 ? `${cur} / ${n(d.total)}` : cur;
+};
+
 const STATE_TEXT = {
   queued: "QUEUED",
   running: "SYNCING",
@@ -19,8 +25,30 @@ const STATE_TEXT = {
 // 终态集合：行保留到用户点「关闭」；非终态（queued/running/paused）受任务坞生命周期管理
 const DONE_STATUSES = new Set(["done", "partial", "cancelled", "failed"]);
 
-// 每类任务沿用其原进度弹窗的行内文案；count/summary 模板读 item.data（进度与终态字段的超集）。
-const scanSummary = (d) => {
+// 每类任务的行内摘要 = 一条「数字模板」+ 全局状态后缀。running 与终态共用同一模板，
+// 不再逐状态手写长句；「为什么没跑完 / 为什么停下」统一由 statusSuffix 表达，而「保留原计数 /
+// 其余未处理保留」这类机制解释留在 docs，不占坞行。
+const isTerminalStatus = (d) => DONE_STATUSES.has(d.status);
+
+const statusSuffix = (d) => {
+  const parts = [];
+  if (d.status === "failed") parts.push(`中断：${d.error || "未知错误"}`);
+  else if (d.status === "cancelled" || d.status === "partial") parts.push("未跑完");
+  // 限流是唯一的运行态增量：追加在末尾，不换掉数字
+  if (d.status === "running" && d.rateLimited) parts.push("已触发限流");
+  return parts.join(" · ");
+};
+
+const summarize = (template) => (d) => {
+  const body = template(d) || "";
+  return [body, statusSuffix(d)].filter(Boolean).join(" · ");
+};
+
+// 数字只在有结论时出现：非终态不写计数（进度由行首指标承担），避免「新增 0 · 更新 0」误导
+const doneDigits = (template) => (d) => (isTerminalStatus(d) ? template(d) : "");
+
+// 扫描族终态数字（点赞/收藏共用；丢失结论仅完整扫描产出，取消时 lostUids 为空）
+const scanDigits = (d) => {
   const saved = d.saved || {};
   const parts = [`新增 ${n(saved.added)}`, `更新 ${n(saved.updated)}`];
   if (d.lostUids?.length) parts.push(`已取消 ${n(d.lostUids.length)} 个`);
@@ -34,165 +62,162 @@ const genericToast = (label, doneText) => (d) => {
   return doneText(d);
 };
 
-// 扫描/校准/取消三族的成对条目仅文案差：工厂生成，逐字保留原文案（docs/13 红线）
-const makeScanKind = (label, fetchingText, toastLabel) => ({
+// 扫描/校准/取消三族的成对条目仅文案差：工厂生成，逐字保留原文案（docs/09-invariants.md 红线）
+const makeScanKind = (label, toastLabel) => ({
   label,
-  count: (d) => `已扫描作品 ${n(d.collected ?? d.processed)}`,
-  summary: (d) => (d.status === "running" ? `正在获取${fetchingText}…` : scanSummary(d)),
+  progress: (d) => `已扫描 ${n(d.collected ?? d.processed)}`,
+  summary: summarize(doneDigits(scanDigits)),
   pickTrashIds: (m) => m.lostUids || [],
   partialOnCancel: true,
-  toast: genericToast(toastLabel, scanSummary),
+  toast: genericToast(toastLabel, scanDigits),
 });
 
-const makeCalibrateKind = (label, memberNoun, toastLabel) => ({
+// 作者域校准（关注/候选）：单条失败静默跳过、保留旧值，没有通过/失效分桶，进度的唯一数字
+// 是行首指标，终态只说「更新多少条计数」，未校准确由 statusSuffix 表达
+const makeCalibrateKind = (label, toastLabel) => ({
   label,
-  count: (d) => `已校准${memberNoun}作者 ${n(d.collected ?? d.processed)} / ${n(d.total)}`,
-  summary: (d) =>
-    d.status === "running"
-      ? "正在校准作品/粉丝数…"
-      : d.status === "partial"
-        ? `已校准${memberNoun}作者 ${n(d.processed)}，已校准部分已落库，未校准作者保留原计数`
-        : d.status === "failed"
-          ? "校准中断，未写入任何计数"
-          : `校准完成：共 ${n(d.total)} 位${memberNoun}作者，更新 ${n(d.updated)} 条计数`,
+  progress: (d) => `${n(d.collected ?? d.processed)} / ${n(d.total)}`,
+  summary: summarize(doneDigits((d) => `更新 ${n(d.updated)} 条计数`)),
   partialOnCancel: true,
   toast: genericToast(toastLabel, (d) => `更新 ${n(d.updated)} 条计数`),
 });
 
 const makeCancelKind = (label, doneNoun) => ({
   label,
-  count: (d) =>
-    d.status === "running"
-      ? `正在${label}… ${n(d.processed)} / ${n(d.total)}`
-      : `已${label} ${n(d.processed)} / ${n(d.total)}`,
-  summary: (d) =>
-    d.status === "running"
-      ? `正在${label}…`
-      : d.status === "cancelled"
-        ? "已中途取消，其余未处理保留"
-        : `失败 ${n(d.failed)} 个保留`,
-  toast: (d) =>
-    d.status === "failed"
-      ? `${label}中断：已移除 ${n(d.refreshed)} 个，其余保留`
-      : d.status === "cancelled"
-        ? "已中途取消：已移除部分，其余未处理保留"
-        : `已${doneNoun} ${n(d.refreshed)} 个，${n(d.failed)} 个失败保留`,
+  progress: ratio,
+  summary: summarize(
+    doneDigits((d) => {
+      const parts = [`已${doneNoun} ${n(d.refreshed)} 个`];
+      if (Number(d.failed) > 0) parts.push(`保留 ${n(d.failed)} 个`);
+      return parts.join(" · ");
+    }),
+  ),
+  toast: (d) => {
+    if (d.status === "failed") return `${label}中断：已${doneNoun} ${n(d.refreshed)} 个，其余保留`;
+    if (d.status === "cancelled" || d.status === "partial") {
+      return `已取消${label}：已${doneNoun} ${n(d.refreshed)} 个，其余保留`;
+    }
+    return `已${doneNoun} ${n(d.refreshed)} 个，${n(d.failed)} 个失败保留`;
+  },
 });
+
+// 校准分流三桶（运行中/暂停与终态同构，随进度实时变化）：
+// 通过 = ok（终态读 TASK_DONE 的 refreshed）；失效 = 详情为空子集（progress.invalid /
+// 终态 invalidAwemeIds）；未完成 = 总数 − 通过 − 失效（未判定 + 请求异常条目，都留在源组重试）。
+// 暂停行保留最后一次 TASK_PROGRESS 快照，因此与运行中同读进度字段——若按终态口径读
+// refreshed/invalidAwemeIds 会全归零，表现为暂停后「0 / N · 通过 0 · 失效 0」
+const calibrateBuckets = (d) => {
+  const inFlight = d.status === "running" || d.status === "paused";
+  const success = Number(inFlight ? d.ok : d.refreshed) || 0;
+  const invalid = inFlight
+    ? Number(d.invalid) || 0
+    : Array.isArray(d.invalidAwemeIds)
+      ? d.invalidAwemeIds.length
+      : 0;
+  const pending = Math.max(0, (Number(d.total) || 0) - success - invalid);
+  return { success, invalid, pending };
+};
 
 const KIND_CONFIG = {
   syncWorks: {
-    label: "同步作品",
-    count: (d) => `已同步作品 ${n(d.processed)} / ${n(d.total)}`,
-    // 限流瞬态：TASK_PROGRESS 携带 rateLimited:true 时立即可见（退避重试期间无计数变化，
-    // 靠该字段回报；下一条普通上报恒带 false 复位）
-    // 终态：skipped = 未判定条数，如实报「未处理」，不得并入已同步口径（取消/熔断时 processed < total）
-    summary: (d) =>
-      d.status === "running" && d.rateLimited
-        ? "已触发限流，退避重试中…"
-        : d.status === "cancelled"
-          ? `已更新 ${n(d.refreshed)} · 失败 ${n(d.failed)} · ${n(d.skipped)} 条未处理`
-          : d.skipped > 0
-            ? `同步失败作品 ${n(d.failed)} 个 · 跳过 ${n(d.skipped)} 条`
-            : `同步失败作品 ${n(d.failed)} 个`,
-    pickTrashIds: (m) => m.failedAwemeIds || [],
-    toast: (d) =>
-      d.status === "cancelled"
-        ? `已取消，已更新 ${n(d.refreshed)} 条 · ${n(d.skipped)} 条未处理`
-        : d.status === "failed"
-          ? `同步中断：${d.error || "未知错误"}`
-          : `同步完成：更新 ${n(d.refreshed)} · 失败 ${n(d.failed)}`,
+    label: "校准作品",
+    // 行首指标口径 = 「已判定」（通过 + 失效），与三桶同源。不能用 processed：请求异常/超时的
+    // 条目也算「处理过」，会出现「180 / 180」还有「未完成 2」的自相矛盾（那 2 条没有结论、
+    // 留在源组等下一轮重试）。用已判定占比后恒有 指标数 = 通过 + 失效，未完成即缺口。
+    progress: (d) => {
+      const { success, invalid } = calibrateBuckets(d);
+      const judged = success + invalid;
+      return Number(d.total) > 0 ? `${n(judged)} / ${n(d.total)}` : n(judged);
+    },
+    // 运行中与终态用同一套三桶文本；限流与失败原因由 statusSuffix 统一追加在末尾
+    // 已确认移入后不再显示「源组剩余 N 条」：续跑的下批数量以导航轨分组计数为准
+    summary: summarize((d) => {
+      const { success, invalid, pending } = calibrateBuckets(d);
+      const parts = [`通过 ${n(success)}`, `失效 ${n(invalid)}`, `未完成 ${n(pending)}`];
+      if (d.calibrateMoveError) parts.push(`移入失败：${d.calibrateMoveError}`);
+      return parts.join(" · ");
+    }),
+    toast: (d) => {
+      const success = Number(d.refreshed) || 0;
+      const invalid = Array.isArray(d.invalidAwemeIds) ? d.invalidAwemeIds.length : 0;
+      const pending = Math.max(0, (Number(d.total) || 0) - success - invalid);
+      const tail = `通过 ${n(success)} · 失效 ${n(invalid)} · 未完成 ${n(pending)}`;
+      // 只读观察页（另一 options 页发起）没有「确认移入」按钮，不要提示本页用户去确认
+      const confirmHint = !d.external && success + invalid > 0 ? "，请确认移入" : "";
+      if (d.status === "failed") return `校准中断：${d.error || "未知错误"}（${tail}）${confirmHint}`;
+      if (d.status === "cancelled" || d.status === "partial") {
+        return `已取消校准：${tail}${confirmHint}`;
+      }
+      return `校准完成：${tail}${confirmHint}`;
+    },
   },
-  scanFavorites: makeScanKind("同步点赞", "点赞", "点赞扫描"),
-  scanCollections: makeScanKind("同步收藏", "收藏", "收藏扫描"),
+  scanFavorites: makeScanKind("同步点赞", "点赞扫描"),
+  scanCollections: makeScanKind("同步收藏", "收藏扫描"),
   syncFollowings: {
     label: "同步关注",
-    count: (d) => `已同步作者 ${n(d.collected ?? d.processed)} / ${n(d.total)}`,
-    // 终态区分：丢失结论仅完整扫描产出——取消/失败时 lost=0 是「没跑完」而非结论，
-    // 不得与完成态共用「取消关注 N」文案
-    summary: (d) =>
-      d.status === "running"
-        ? "正在获取关注…"
-        : d.status === "done"
-          ? `新增关注 ${n(d.added)}，取消关注 ${n(d.lost)}`
-          : `已写入新增关注 ${n(d.added)} 条 · 未跑完，取消关注结论未产出`,
+    progress: ratio,
+    // 取消关注数只作完整扫描的结论：未跑完时它恒为 0，由 statusSuffix 的「未跑完」承担口径，
+    // 不再另写一句「取消关注结论未产出」
+    summary: summarize(
+      doneDigits((d) =>
+        Number(d.lost) > 0
+          ? `新增关注 ${n(d.added)} · 取消关注 ${n(d.lost)}`
+          : `新增关注 ${n(d.added)}`,
+      ),
+    ),
     pickTrashIds: (m) => m.lostUids || [],
     toast: genericToast("关注同步", (d) => `新增关注 ${n(d.added)}，取消关注 ${n(d.lost)}`),
   },
-  calibrateFollowings: makeCalibrateKind("校准关注数据", "关注", "关注校准"),
-  calibrateCandidates: makeCalibrateKind("校准候选数据", "候选", "候选校准"),
+  calibrateFollowings: makeCalibrateKind("校准关注数据", "关注校准"),
+  calibrateCandidates: makeCalibrateKind("校准候选数据", "候选校准"),
   importWorks: {
     label: "导入作者作品",
-    count: (d) => {
-      const saved = d.status === "running" ? d.savedCount : (d.added || 0) + (d.updated || 0);
-      const total = d.total > 0 ? ` / 约 ${n(d.total)}` : "";
-      return `已扫描作品 ${n(d.collected ?? d.processed)}${total} · 已入库 ${n(saved)}`;
-    },
-    summary: (d) =>
-      d.status === "running"
-        ? "正在获取作者作品…"
-        : d.status === "partial"
-          ? `新增 ${n(d.added)}（入「未分组」）· 更新 ${n(d.updated)}（保留原分组）`
-          : d.status === "failed"
-            ? `作品域入库中断：已扫描 ${n(d.collected ?? d.processed)} 个作品，已写入新增 ${n(d.added)} · 更新 ${n(d.updated)}`
-            : `作品域入库完成：已扫描 ${n(d.collected ?? d.processed)} 个作品，新增 ${n(d.added)} · 更新 ${n(d.updated)}`,
+    // 总数是平台给出的约数：用「/ 约 N」保留口径
+    progress: (d) => (Number(d.total) > 0 ? `${n(d.collected ?? d.processed)} / 约 ${n(d.total)}` : n(d.collected ?? d.processed)),
+    summary: summarize(doneDigits((d) => `新增 ${n(d.added)} · 更新 ${n(d.updated)}`)),
     partialOnCancel: true,
     toast: genericToast("作品域入库", (d) => `新增 ${n(d.added)} · 更新 ${n(d.updated)}`),
   },
   importData: {
     label: "整域导入",
-    count: (d) => `已导入记录 ${n(d.processed)} / ${n(d.total)}`,
-    summary: (d) =>
-      d.status === "running"
-        ? "正在分块落库…"
-        : d.status === "partial"
-          ? `已写入部分已落库（新增 ${n(d.added)} · 更新 ${n(d.updated)}），其余未写入`
-          : `新增 ${n(d.added)} · 更新 ${n(d.updated)}${d.invalid ? ` · 无效 ${n(d.invalid)}` : ""}`,
+    progress: ratio,
+    summary: summarize(
+      doneDigits(
+        (d) =>
+          `新增 ${n(d.added)} · 更新 ${n(d.updated)}${d.invalid ? ` · 无效 ${n(d.invalid)}` : ""}`,
+      ),
+    ),
     // 取消 = 保留已写入部分（对齐校准族）：timedOut + partialOnCancel → 行状态 PARTIAL
     partialOnCancel: true,
-    toast: (d) =>
-      d.status === "failed"
-        ? `导入失败：${d.error || "未知错误"}`
-        : d.status === "cancelled"
-          ? "已取消导入，已写入部分已保留"
-          : d.status === "partial"
-            ? `导入已取消：新增 ${n(d.added)} · 更新 ${n(d.updated)}（已写入部分保留）`
-            : `导入完成：新增 ${n(d.added)} · 更新 ${n(d.updated)}`,
+    toast: genericToast("整域导入", (d) => `新增 ${n(d.added)} · 更新 ${n(d.updated)}`),
   },
   // 本地任务（不经 background 队列，batchDownload 同款宿主回调自理）
   exportData: {
     label: "整域导出",
-    count: (d) => `已导出记录 ${n(d.processed)} / ${n(d.total)}`,
-    summary: (d) =>
-      d.status === "running"
-        ? "正在拉取记录…"
-        : d.status === "failed"
-          ? d.error || "导出失败"
-          : d.status === "cancelled"
-            ? "已取消，未保存文件"
-            : `已保存 ${n(d.processed)} 条记录`,
+    progress: ratio,
+    // 未跑完/失败不发文件，原因交给 statusSuffix；只有成功才报已保存条数
+    summary: summarize((d) => (d.status === "done" ? `已保存 ${n(d.processed)} 条记录` : "")),
     toast: (d) =>
       d.status === "failed"
         ? d.error || "导出失败"
-        : d.status === "cancelled"
+        : d.status === "cancelled" || d.status === "partial"
           ? "已取消导出，未保存文件"
           : `导出完成，已下载 ${d.filename || "文件"}`,
   },
   batchDownload: {
     label: "批量下载",
-    count: (d) => `已下载作品 ${n(d.processed)} / ${n(d.total)}`,
-    summary: (d) => {
+    progress: ratio,
+    summary: summarize((d) => {
       if (d.status === "running") {
-        return d.phase === "zip"
-          ? `正在打包 zip ${n(d.zipDone)} / ${n(d.zipTotal)} 条…`
-          : "正在获取媒体流…";
+        return d.phase === "zip" ? `打包 zip ${n(d.zipDone)} / ${n(d.zipTotal)}` : "获取媒体流";
       }
-      if (d.status === "cancelled") return `已取消，已获取 ${n(d.processed)} 条媒体未打包`;
-      const parts = [`zip 已保存 ${n(d.processed)} 条`];
+      if (d.status === "cancelled") return `已获取 ${n(d.processed)} 条未打包`;
+      const parts = [`已保存 ${n(d.processed)} 条`];
       if (d.failed > 0) parts.push(`失败 ${n(d.failed)}`);
-      if (d.unavailable > 0) parts.push(`不可用跳过 ${n(d.unavailable)}`);
-      if (d.skipped > 0) parts.push(`无链接跳过 ${n(d.skipped)}`);
+      if (d.unavailable > 0) parts.push(`不可用 ${n(d.unavailable)}`);
+      if (d.skipped > 0) parts.push(`无链接 ${n(d.skipped)}`);
       return parts.join(" · ");
-    },
+    }),
     toast: (d) => {
       if (d.status === "failed") return `批量下载失败：${d.error || "未知错误"}`;
       if (d.status === "cancelled") return `已取消批量下载，已获取 ${n(d.processed)} 条媒体未打包`;
@@ -203,13 +228,16 @@ const KIND_CONFIG = {
       return parts.join("，");
     },
   },
-  cancelFavorites: makeCancelKind("取消点赞", "取消"),
-  cancelCollections: makeCancelKind("取消收藏", "取消"),
+  cancelFavorites: makeCancelKind("取消点赞", "移除"),
+  cancelCollections: makeCancelKind("取消收藏", "移除"),
 };
+
+// 本地任务：不经 background TaskRegistry，不参与 SET_MODE 的 BUSY 判定
+const LOCAL_KINDS = new Set(["batchDownload", "exportData"]);
 
 // 进度消息附加字段（各族超集，按存在与否合并，不覆盖核心状态字段）
 const PROGRESS_FIELDS = [
-  "ok", "failed", "skipped", "changed", "refreshed", "collected",
+  "ok", "failed", "skipped", "changed", "refreshed", "collected", "invalid",
   "phase", "savedCount", "elapsed",
   "zipDone", "zipTotal", "rateLimited",
 ];
@@ -218,6 +246,7 @@ const DONE_FIELDS = [
   "refreshed", "failed", "skipped", "changed", "saved", "lost", "lostUids",
   "added", "updated", "collected", "deletedIds", "elapsed",
   "unavailable", "failedIds", "invalid", "filename",
+  "failedAwemeIds", "invalidAwemeIds",
 ];
 
 function makeButton(text, cls, onClick) {
@@ -230,19 +259,39 @@ function makeButton(text, cls, onClick) {
 }
 
 function configOf(kind) {
-  return KIND_CONFIG[kind] || KIND_CONFIG.syncWorks;
+  const cfg = KIND_CONFIG[kind];
+  if (cfg) return cfg;
+  console.error("[DDM] unknown task kind:", kind);
+  return {
+    label: "未知任务",
+    progress: () => "",
+    summary: () => "",
+    toast: () => "任务类型未知，请刷新页面",
+  };
 }
 
 class TaskDock {
   #items = new Map(); // taskId -> { data, els, onTrash, onDone, actionSig }
-  #collapsed = false;
+  #pipSig = "";
   #port = null;
   #portTaskIds = new Set();
-  #running = false;
-  #runningListeners = new Set();
+  // 非终态 kind/status 签名（设置锁按任务类型细分，布尔 running 不够）
+  #taskStateSig = "";
+  #taskStateListeners = new Set();
+  // 终态收口等待器（main.js 组合根注入）：返回该域 flush（整域重载）落笔的 Promise
+  #settleWaiter = null;
 
   constructor() {
-    dom.taskDockToggle?.addEventListener("click", () => this.toggle());
+    // 坞头 ×：隐藏整坞（不取消任务、不清行）；重新打开走导航轨「任务」入口
+    dom.taskDockToggle.addEventListener("click", () => this.hide());
+    // 导航轨底部分组顶部「任务」入口：开 / 合悬浮坞
+    dom.btnTaskDock.addEventListener("click", () => this.toggleFromRail());
+  }
+
+  // 注入终态收口等待器：onDone 据此把终态展示推迟到本域 STORE_CHANGED flush 落笔之后，
+  // 保证「关闭」出现（坞可消失）时网格已同步
+  setSettleWaiter(fn) {
+    this.#settleWaiter = fn;
   }
 
   // 非终态任务（queued/running/paused）判定：全局单任务 + 队列语义下的「忙」
@@ -265,15 +314,43 @@ class TaskDock {
     return false;
   }
 
-  isAnyRunning() {
-    return this.hasPendingIn();
+  // 多 kind 任一忙（设置锁按 API 任务族/任务卡逐类判断）
+  isAnyKindBusy(kinds) {
+    const wanted = kinds instanceof Set ? kinds : new Set(kinds);
+    for (const { data } of this.#items.values()) {
+      if (!DONE_STATUSES.has(data.status) && wanted.has(data.kind)) return true;
+    }
+    return false;
   }
 
-  // 运行态变化订阅：外围入口（如设置按钮）按任务运行态禁用；订阅即回调当前值
-  onRunningChange(fn) {
-    this.#runningListeners.add(fn);
-    fn(this.#running);
-    return () => this.#runningListeners.delete(fn);
+  // 后台长任务忙：排除本地导出/批量下载，SET_MODE 只对 TaskRegistry 内的任务回 BUSY
+  isBackgroundBusy() {
+    for (const { data } of this.#items.values()) {
+      if (!DONE_STATUSES.has(data.status) && !LOCAL_KINDS.has(data.kind)) return true;
+    }
+    return false;
+  }
+
+  // 导航轨「校准」入口的补闸：同源组存在终态但尚未「确认移入」的校准行时，
+  // 不允许直接再起一批（否则本批已完成的通过/失效条目会被重复请求；批次续跑本身
+  // 也只走导航轨入口，任务坞不再提供「继续校准」）
+  hasUnconfirmedCalibrate(sourceGroupId = null) {
+    for (const item of this.#items.values()) {
+      if (!item.calibrate || !DONE_STATUSES.has(item.data.status)) continue;
+      if (sourceGroupId && item.calibrate.sourceGroupId !== sourceGroupId) continue;
+      const d = item.data;
+      if (d.calibrateConfirmed) continue;
+      if ((d.calibrateSuccessIds?.length || 0) + (d.calibrateInvalidIds?.length || 0) > 0) return true;
+    }
+    return false;
+  }
+
+  // 非终态 kind/status 签名变化订阅：设置锁按任务类型细分，一个任务结束、另一个接上
+  // （busy 仍为 true）时也必须由本订阅刷新。
+  onTasksChange(fn) {
+    this.#taskStateListeners.add(fn);
+    fn();
+    return () => this.#taskStateListeners.delete(fn);
   }
 
   // 本页发起且未终态的任务（排除另一个 options 页的只读任务）：beforeunload 提示用
@@ -289,8 +366,8 @@ class TaskDock {
   // 本地任务（不经 background 队列，如批量下载）传入 onPause/onResume/onCancel，
   // 行按钮改走宿主回调而非 PAUSE_TASK/RESUME_TASK/CANCEL_TASK 消息。
   begin({ taskId, kind = "syncWorks", domain = "works", total = 0, hint = "",
-          status = "running",
-          onTrash = null, onDone = null,
+          status = "running", autoShow = true,
+          onTrash = null, onDone = null, calibrate = null,
           onPause = null, onResume = null, onCancel = null }) {
     const template = document.getElementById("taskDockItemTemplate");
     const root = template.content.firstElementChild.cloneNode(true);
@@ -305,6 +382,7 @@ class TaskDock {
         processed: 0,
         ok: 0,
         failed: 0,
+        invalid: 0,
         skipped: 0,
         changed: 0,
         refreshed: 0,
@@ -319,16 +397,31 @@ class TaskDock {
         external: false,
         trashing: false,
         trashed: false,
+        settling: false,
+        // 校准分流：终态由 onDone 从 batch + failedAwemeIds/invalidAwemeIds 算出两桶；
+        // 确认移入后由 sync.js 回填实际移动数（源组剩余不再进坞，续跑看导航轨分组计数）
+        calibrateSuccessIds: [],
+        calibrateInvalidIds: [],
+        calibrateSuccessMoved: 0,
+        calibrateInvalidMoved: 0,
+        calibrateConfirmed: false,
+        calibrateTrashing: false,
+        calibrateMoveError: "",
       },
       els: {
         root,
+        head: root.querySelector(".task-dock-item-head"),
+        label: root.querySelector(".task-dock-item-label"),
         count: root.querySelector(".sync-count"),
         summary: root.querySelector(".sync-summary"),
-        status: root.querySelector(".sync-status"),
+        status: root.querySelector(".task-dock-item-status"),
+        statusMain: root.querySelector(".task-dock-item-status .sync-status-main"),
+        statusSuffix: root.querySelector(".task-dock-item-status .sync-status-suffix"),
         actions: root.querySelector(".task-dock-actions"),
       },
       onTrash,
       onDone,
+      calibrate,
       onPause,
       onResume,
       onCancel,
@@ -336,10 +429,10 @@ class TaskDock {
     };
     this.#items.set(item.data.taskId, item);
     dom.taskDockBody.appendChild(root);
-    this.#show();
-    // 新任务启动默认展开，避免用户上次收起后看不到进度
-    if (this.#collapsed) this.toggle();
-    this.#render(item);
+    // 本页新起的任务自动弹坞；手动隐藏只对当前这批任务生效（新任务仍弹，作为操作反馈）
+    if (autoShow) this.#setVisible(true);
+    // 条目数变化会切换单/多任务排版（单任务把计数并入摘要行），整批重渲
+    this.#renderAll();
     return item;
   }
 
@@ -404,6 +497,7 @@ class TaskDock {
           domain: t.domain || "works",
           total: t.total,
           status: t.status,
+          autoShow: false,
         });
         item.data.external = true;
         Object.assign(item.data, {
@@ -413,6 +507,7 @@ class TaskDock {
           failed: Number(t.failed) || 0,
           skipped: Number(t.skipped) || 0,
           changed: Number(t.changed) || 0,
+          invalid: Number(t.invalid) || 0,
           startedAt: t.startedAt || Date.now(),
         });
         this.#render(item);
@@ -458,19 +553,45 @@ class TaskDock {
       if (msg[key] !== undefined) d[key] = msg[key];
     }
     d.trashIds = cfg.pickTrashIds ? cfg.pickTrashIds(msg) : [];
+    // 校准分流三桶：成功 = 已判定前缀 − 全部失败；失效 = 详情为空子集（failedAwemeIds 里
+    // 的异常/超时条目不算失效，留源组等下一轮重试）；未完成 = 总数 − 通过 − 失效
+    if (item.calibrate) {
+      const batch = item.calibrate.batch || [];
+      const processed = Math.min(Number(msg.processed) || 0, batch.length);
+      const prefix = batch.slice(0, processed);
+      const failedSet = new Set((msg.failedAwemeIds || []).map(String));
+      const prefixSet = new Set(prefix.map(String));
+      d.calibrateSuccessIds = prefix.filter((id) => !failedSet.has(String(id)));
+      d.calibrateInvalidIds = (msg.invalidAwemeIds || [])
+        .map(String)
+        .filter((id) => prefixSet.has(id));
+      d.calibrateSuccessMoved = 0;
+      d.calibrateInvalidMoved = 0;
+      d.calibrateConfirmed = false;
+      d.calibrateTrashing = false;
+      d.calibrateMoveError = "";
+    }
     d.error = msg.error || "";
     d.finishedAt = Date.now();
     d.cancelling = false;
 
+    // 终态与 UI 刷新原子同步：先等本域 STORE_CHANGED flush（整域重载）落笔再翻终态，
+    // 期间摘要即终态结果、徽标右侧追加「· UPDATING」且不渲染任何按钮（「关闭」尚不存在
+    // → 刷新前坞不可能消失）。changed=0 的任务无广播，waiter 查表落空立即放行
+    d.settling = true;
     this.#render(item);
-    const toast = cfg.toast(d);
-    if (toast) {
-      const type = status === "failed" ? "error" : status === "done" ? "success" : "info";
-      dialog.showToast(toast, type);
-    }
-    // 本地发起行才执行该族的后置处理（刷新网格/分组、NO_SIGNATURE 引导、trash 注册等）
-    if (!d.external && typeof item.onDone === "function") item.onDone(msg, item);
-    this.#maybeClosePort();
+    Promise.resolve(this.#settleWaiter?.(d.domain)).then(() => {
+      d.settling = false;
+      this.#render(item);
+      const toast = cfg.toast(d);
+      if (toast) {
+        const type = status === "failed" ? "error" : status === "done" ? "success" : "info";
+        dialog.showToast(toast, type);
+      }
+      // 本地发起行才执行该族的后置处理（刷新网格/分组、NO_SIGNATURE 引导、trash 注册等）
+      if (!d.external && typeof item.onDone === "function") item.onDone(msg, item);
+      this.#maybeClosePort();
+    });
   }
 
   // 启动失败（QUEUE_FULL / BUSY / NO_DOUYIN_TAB / 异常）：直接把行置为 failed，不再弹模态
@@ -488,7 +609,7 @@ class TaskDock {
   // sync×2 / domain-scan / author-import×2 / batch 取消）。payload 可为对象或 async 函数
   //（domain-scan-sync 的条件 await secUid 在载荷构造内完成）；closeFirst=true 绑定端口后
   // 先关确认弹窗再发送（batch 取消入口的时序约定）。返回 { taskId, bindFailed, error?, response? }
-  // 供需要返回值的调用点映射各自约定（syncAwemeIds 的 {error}/{taskId}、startWorksImportFor 的 null）
+  // 供需要返回值的调用点映射各自约定（各域同步入口的 {error}/{taskId}、startWorksImportFor 的 null）
   async launchRemote({ taskId = crypto.randomUUID(), begin, payload, queueFullText = "已有任务在运行", closeFirst = false }) {
     this.begin({ taskId, ...begin });
     // 控制端口绑不上就不启动：无端口的任务无法在关页时取消，会变成静默幽灵任务
@@ -499,8 +620,9 @@ class TaskDock {
       const res = await services.bgMsg({ taskId, ...body });
       if (!res || res.error) {
         const err = res && res.error === "QUEUE_FULL" ? queueFullText : (res && res.error) || "UNKNOWN";
-        this.fail(taskId, err);
-        return { taskId, error: err };
+        // 后台可带 hint（如独立模式 ticket-guard 缓存缺失）：任务坞错误文案直接给可操作提示
+        this.fail(taskId, res?.hint ? `${err}：${res.hint}` : err);
+        return { taskId, error: err, hint: res?.hint };
       }
       return { taskId, response: res };
     } catch (err) {
@@ -595,40 +717,63 @@ class TaskDock {
     this.#items.delete(String(taskId));
     if (this.#items.size === 0) {
       this.#closePort();
-      this.#setVisible(false);
-      this.#syncRunningFlag(false);
-    } else {
+      // 空表：隐坞 + 入口置灰 + 角标归零
       this.#renderHead();
+    } else {
+      // 两条 → 一条（或反之）要切换单/多任务排版，整批重渲
+      this.#renderAll();
     }
   }
 
-  toggle() {
-    this.#collapsed = !this.#collapsed;
-    dom.taskDock.classList.toggle("collapsed", this.#collapsed);
-    dom.taskDockToggle.setAttribute("aria-expanded", String(!this.#collapsed));
-    dom.taskDockToggle.setAttribute("aria-label", this.#collapsed ? "展开任务面板" : "收起任务面板");
+  // 坞头 ×：隐藏整坞（行数据保留，重新打开走导航轨「任务」入口）
+  hide() {
+    if (this.#items.size === 0) return;
+    this.#setVisible(false);
   }
 
-  // 导航轨「同步」在任务运行中改作「展开任务坞」入口
+  // 导航轨「任务」入口：隐藏 → 立即显示；可见 → 立即隐藏。
+  toggleFromRail() {
+    if (this.#items.size === 0) return;
+    this.#setVisible(dom.taskDock.classList.contains("hidden"));
+  }
+
+  // 域操作入口（导航轨校准/同步等）在任务运行中改作「显示任务坞」入口
   expand() {
-    if (dom.taskDock.classList.contains("hidden")) return;
-    if (this.#collapsed) this.toggle();
-  }
-
-  // 坞显隐同步 body 标记：批量条据此让出右下角坞所占空间（坞本身位置不变）
-  #setVisible(visible) {
-    dom.taskDock.classList.toggle("hidden", !visible);
-    document.body.classList.toggle("task-dock-open", visible);
-  }
-
-  #show() {
+    if (this.#items.size === 0) return;
     this.#setVisible(true);
   }
 
-  #syncRunningFlag(busy) {
-    if (busy === this.#running) return;
-    this.#running = busy;
-    for (const fn of this.#runningListeners) fn(busy);
+  // 坞显隐同步 body 标记：批量条据此让出右下角坞所占空间（坞本身位置不变）。
+  // 显隐即时切换（无过渡动画）：直接 toggle .hidden，不挂中间态。
+  #setVisible(visible) {
+    const dock = dom.taskDock;
+    const items = [...this.#items.values()];
+    if (visible) {
+      dock.classList.remove("hidden");
+      document.body.classList.add("task-dock-open");
+      this.#syncRailEntry(items);
+      return;
+    }
+    if (dock.classList.contains("hidden")) {
+      this.#syncRailEntry(items);
+      return;
+    }
+    dock.classList.add("hidden");
+    document.body.classList.remove("task-dock-open");
+    this.#syncRailEntry(items);
+  }
+
+  // 非终态 kind/status 签名：status 变化也要通知（queued→running→paused 的锁条件相同，
+  // 但行级锁定/解除以 busy 集合为准；签名保留 status，便于未来按状态细分）。
+  #syncTaskState(items) {
+    const sig = items
+      .filter((item) => !DONE_STATUSES.has(item.data.status))
+      .map((item) => `${item.data.kind}:${item.data.status}`)
+      .sort()
+      .join("|");
+    if (sig === this.#taskStateSig) return;
+    this.#taskStateSig = sig;
+    for (const fn of this.#taskStateListeners) fn();
   }
 
   #closePort() {
@@ -652,11 +797,27 @@ class TaskDock {
     this.#closePort();
   }
 
+  #renderAll() {
+    for (const item of this.#items.values()) this.#render(item);
+  }
+
+  // 状态词：大写英文，settling 时由后缀单独挂「· UPDATING」
+  #statusLabel(data) {
+    return data.cancelling
+      ? "CANCELLING"
+      : data.pausing
+        ? "PAUSING"
+        : STATE_TEXT[data.status] || data.status;
+  }
+
   #render(item) {
     const data = item.data;
     const cfg = configOf(data.kind);
-    item.els.count.textContent = cfg.count(data);
-    // 队列态摘要：显示排队/暂停信息与任务目标（避免「忘记导入的是谁」）
+    const single = this.#items.size === 1;
+    item.els.root.dataset.status = data.status;
+    item.els.label.textContent = data.label;
+    // 队列态摘要：显示排队/暂停信息与任务目标（避免「忘记导入的是谁」）；
+    // 终态收口期摘要即终态结果（结果文本先于按钮出现，界面收尾由状态词后缀表征）
     const queueNote = data.status === "queued"
       ? `排队等待${data.hint ? ` · ${data.hint}` : "…"}`
       : data.status === "paused"
@@ -664,16 +825,23 @@ class TaskDock {
         : data.pausing
           ? "正在暂停…"
           : null;
-    item.els.summary.textContent = queueNote ?? cfg.summary(data);
-    item.els.status.textContent = data.cancelling
-      ? "CANCELLING"
-      : data.pausing
-        ? "PAUSING"
-        : data.status === "failed"
-          ? data.error || "ERROR"
-          : data.status === "running" && data.rateLimited
-            ? "RATE_LIMITED"
-            : STATE_TEXT[data.status] || data.status;
+    // 限流不再单独换掉摘要：由 statusSuffix 以「· 已触发限流」形式追加在所有 kind 的末尾，
+    // 保证退避期间计数仍可见（下一条普通上报复位 rateLimited）
+    let summary = queueNote ?? cfg.summary(data) ?? "";
+    // 兜底：模板没带出失败原因时补上（statusSuffix 已带 error 的不会重复）
+    if (data.status === "failed" && data.error && !String(summary).includes(data.error)) {
+      summary = summary ? `${summary} · ${data.error}` : data.error;
+    }
+    const metric = cfg.progress ? cfg.progress(data) : ratio(data);
+
+    // 单任务：坞头已有任务名与状态词，条目行把计数并入摘要（178 / 180 · 通过 178 · …）；
+    // 多任务：计数独立占行首右侧，摘要独占下一行
+    item.els.count.textContent = single ? "" : metric;
+    item.els.summary.textContent = single ? (summary ? `${metric} · ${summary}` : metric) : summary;
+
+    item.els.statusMain.textContent = this.#statusLabel(data);
+    item.els.statusSuffix.textContent = data.settling ? " · UPDATING" : "";
+
     this.#renderActions(item);
     this.#renderHead();
   }
@@ -681,18 +849,29 @@ class TaskDock {
   #renderActions(item) {
     const data = item.data;
     const failed = data.trashIds.length;
-    const sig = [data.status, data.pausing, data.cancelling, data.external, failed, data.trashing, data.trashed].join("|");
+    const successCount = data.calibrateSuccessIds?.length || 0;
+    const invalidCount = data.calibrateInvalidIds?.length || 0;
+    // 待确认：本批有通过/失效条目，且尚未执行「确认移入」。确认前不允许再起下一批，
+    // 否则下一批会把还没移走的通过/失效作品再请求一遍。
+    const calibratePending =
+      Boolean(item.calibrate) && !data.calibrateConfirmed && (successCount > 0 || invalidCount > 0);
+    const sig = [
+      data.status, data.pausing, data.cancelling, data.external, data.settling,
+      failed, data.trashing, data.trashed,
+      successCount, invalidCount, data.calibrateConfirmed, data.calibrateTrashing,
+      data.calibrateMoveError, calibratePending,
+    ].join("|");
     if (sig === item.actionSig) return;
     item.actionSig = sig;
     item.els.actions.textContent = "";
-    // 状态徽标（SYNCING/QUEUED/DONE…）固定驻留动作行首位（与关闭/暂停/取消同行）：
-    // 模板内置节点，动作区清空后回挂，文本仍由 #render 独立写
-    item.els.actions.appendChild(item.els.status);
+
+    // 终态收口期：动作区留空（「稍后删除」「关闭」等刷新落笔后出现）
+    if (data.settling) return;
 
     // 非终态：按状态给出队列动作；外部只读行仅显示来源提示
     if (data.status === "running") {
       if (!data.external) {
-        const pauseBtn = makeButton(data.pausing || data.cancelling ? "正在暂停…" : "暂停", "dy-btn-ghost",
+        const pauseBtn = makeButton(data.cancelling ? "正在取消…" : data.pausing ? "正在暂停…" : "暂停", "dy-btn-ghost",
           () => this.#actionPause(item));
         pauseBtn.disabled = data.pausing || data.cancelling;
         item.els.actions.appendChild(pauseBtn);
@@ -724,7 +903,60 @@ class TaskDock {
       moveBtn.disabled = data.trashing;
       item.els.actions.appendChild(moveBtn);
     }
-    item.els.actions.appendChild(makeButton("关闭", "dy-btn-ghost", () => this.close(data.taskId)));
+    // 校准分流：一次确认同时移「通过 → 校准通过」「失效 → 稍后删除」；确认前再起一批会把
+    // 本批已完成的条目重复请求（导航轨入口另由 hasUnconfirmedCalibrate 拦截）。
+    // 未完成（skipped/可重试错误）不动，仍留在源分组。
+    // 批次续跑不设按钮：确认移入后直接回导航轨「校准」取下一批（分组与排序都按点击时状态），
+    // 这里只留一行剩余数量的被动提示，避免任务坞里出现第二套入口语义
+    if (item.calibrate) {
+      if (calibratePending) {
+        // 数量不写进按钮：三桶明细已在摘要行，按钮只承担动作语义
+        const moveBtn = makeButton("确认移入", "dy-btn-ghost", () => this.#confirmCalibrate(item));
+        moveBtn.disabled = data.calibrateTrashing;
+        item.els.actions.appendChild(moveBtn);
+      }
+    }
+    const closeBtn = makeButton("关闭", "dy-btn-ghost", () => this.close(data.taskId));
+    // trash/分流移动在途期间禁用关闭：防「点完立刻关闭」抢跑本地收口
+    closeBtn.disabled = data.trashing || data.calibrateTrashing;
+    item.els.actions.appendChild(closeBtn);
+  }
+
+  // 「确认移入」：一次移两组（通过 → 校准通过；失效 → 稍后删除）。失败保留原按钮，
+  // 由于移动是幂等的，重试会跳过已移走的条目；部分成功也会如实回填移动数。
+  async #confirmCalibrate(item) {
+    const data = item.data;
+    if (!item.calibrate || data.calibrateTrashing || data.calibrateConfirmed) return;
+    const successIds = data.calibrateSuccessIds || [];
+    const invalidIds = data.calibrateInvalidIds || [];
+    if (successIds.length === 0 && invalidIds.length === 0) return;
+    data.calibrateTrashing = true;
+    data.calibrateMoveError = "";
+    this.#renderActions(item);
+    let result = null;
+    try {
+      result = await item.calibrate.onConfirmSplit(successIds, invalidIds);
+    } catch (err) {
+      result = { ok: false, error: err?.message || String(err) };
+    }
+    data.calibrateTrashing = false;
+    if (result?.ok) {
+      data.calibrateConfirmed = true;
+      data.calibrateSuccessMoved = Number(result.successMoved) || 0;
+      data.calibrateInvalidMoved = Number(result.invalidMoved) || 0;
+      const moved = [];
+      if (data.calibrateSuccessMoved > 0) {
+        moved.push(`通过 ${n(data.calibrateSuccessMoved)} →「${item.calibrate.passGroupName}」`);
+      }
+      if (data.calibrateInvalidMoved > 0) {
+        moved.push(`失效 ${n(data.calibrateInvalidMoved)} →「${item.calibrate.trashGroupName}」`);
+      }
+      dialog.showToast(`已移入：${moved.join("；") || "0 条"}`, "success");
+    } else {
+      data.calibrateMoveError = result?.error || "MOVE_FAILED";
+      dialog.showToast(`确认移入失败：${data.calibrateMoveError}`, "error");
+    }
+    this.#render(item);
   }
 
   // 外部只读行动作：来源提示 + 禁用取消（任务归发起页控制端口管，本页只能观察）
@@ -762,18 +994,57 @@ class TaskDock {
     const items = [...this.#items.values()];
     if (items.length === 0) {
       this.#setVisible(false);
-      this.#syncRunningFlag(false);
+      this.#syncTaskState(items);
+      this.#syncRailEntry(items);
       return;
     }
     // 非终态（queued/running/paused）即「有活跃任务」：驱动设置锁等外围守卫
-    const pending = items.filter((item) => !DONE_STATUSES.has(item.data.status));
-    this.#syncRunningFlag(pending.length > 0);
-    const running = items.filter((item) => item.data.status === "running");
-    // 行序即 background 快照数组序（applyQueue 按 tasks 顺序重挂 DOM），坞头只报数量
-    const activeLabel = (items.find((item) => item.data.status === "running") || items[0]).data.label;
-    dom.taskDockTitle.textContent = items.length === 1 ? items[0].data.label : `${items.length} 个任务 · ${activeLabel}`;
-    const last = items[items.length - 1].data;
-    dom.taskDock.dataset.status = running.length > 0 ? "running" : last.status;
+    this.#syncTaskState(items);
+    const single = items.length === 1;
+    dom.taskDock.classList.toggle("single", single);
+    dom.taskDock.classList.toggle("multi", !single);
+    // 单任务：坞头即任务名；多任务：坞头只写「任务」，条目数用点阵表达
+    dom.taskDockTitle.textContent = single ? items[0].data.label : "任务";
+    const first = items[0].data;
+    dom.taskDockStatus.dataset.status = first.status;
+    const statusMain = dom.taskDockStatus.querySelector(".sync-status-main");
+    const statusSuffix = dom.taskDockStatus.querySelector(".sync-status-suffix");
+    if (statusMain) statusMain.textContent = this.#statusLabel(first);
+    if (statusSuffix) statusSuffix.textContent = first.settling ? " · UPDATING" : "";
+    this.#renderPips(items);
+    this.#syncRailEntry(items);
+  }
+
+  // 坞头任务点阵：一任务一颗，颜色即状态；超过 8 条先铺 8 颗再挂 +N
+  #renderPips(items) {
+    const sig = items.map((item) => `${item.data.status}${item.data.settling ? "+" : ""}`).join("|");
+    if (sig === this.#pipSig) return;
+    this.#pipSig = sig;
+    dom.taskDockPips.textContent = "";
+    if (items.length <= 1) return;
+    for (const item of items.slice(0, 8)) {
+      const pip = document.createElement("i");
+      pip.className = "task-dock-pip";
+      pip.dataset.status = item.data.settling ? "settling" : item.data.status;
+      dom.taskDockPips.appendChild(pip);
+    }
+    if (items.length > 8) {
+      const more = document.createElement("span");
+      more.className = "task-dock-pip-more";
+      more.textContent = `+${items.length - 8}`;
+      dom.taskDockPips.appendChild(more);
+    }
+  }
+
+  // 导航轨入口状态：角标 = 未收尾任务数（运行/排队/暂停/结算中），终态未关闭不计
+  #syncRailEntry(items) {
+    const pending = items.filter((item) => !DONE_STATUSES.has(item.data.status) || item.data.settling).length;
+    const open = !dom.taskDock.classList.contains("hidden");
+    dom.btnTaskDock.disabled = items.length === 0;
+    dom.btnTaskDock.classList.toggle("is-open", open);
+    dom.btnTaskDock.setAttribute("aria-expanded", String(open));
+    dom.railTaskBadge.textContent = pending > 99 ? "99+" : String(pending);
+    dom.railTaskBadge.classList.toggle("hidden", pending === 0);
   }
 }
 

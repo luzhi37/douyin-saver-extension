@@ -24,6 +24,9 @@
     RESULT_EVENT: "DY_IMPORT_CANDIDATE_RESULT",
   };
 
+  // 保存按钮补详情链接的等待上限：只影响点击后的交互等待，不改变桥接层超时
+  const WORK_SAVE_DETAIL_TIMEOUT = 5000;
+
   const BRIDGE = {
     FETCH_WORK_DETAIL: {
       req: "DY_FETCH_WORK_DETAIL_REQUEST",
@@ -98,32 +101,40 @@
       timeout: (msg) => msg.timeout || 10000,
       detail: () => ({}),
     },
+    CAPTURE_FAVORITE_GUARD: {
+      req: "DY_CAPTURE_FAVORITE_GUARD_REQUEST",
+      res: "DY_CAPTURE_FAVORITE_GUARD_RESULT",
+      timeout: (msg) => msg.timeout || 8000,
+      detail: () => ({}),
+    },
   };
 
   // ---------- Toast ----------
-  // 轻量提示：复用单元素，info/success 2s、error 4.5s 后淡出。
+  // 轻量提示：复用单元素，info/success 2s、error 4.5s 后立即隐藏（无过渡动画）。
   // 尺寸规格与 options.css .toast 保持一致，改动需两侧同步。
   const TOAST_TYPES = {
-    info: "#60a5fa",
-    success: "#4ade80",
-    error: "#f5222d",
+    info: "#0a84ff",
+    success: "#30d158",
+    error: "#ff453a",
   };
 
   class Toast {
     #timer = null;
     #el = null;
+    #dot = null;
+    #text = null;
 
     show(message, type = "info") {
       const el = this.#ensureEl();
-      el.textContent = message;
-      el.style.borderLeftColor = TOAST_TYPES[type] || TOAST_TYPES.info;
+      if (this.#text) this.#text.textContent = message;
+      if (this.#dot) this.#dot.style.background = TOAST_TYPES[type] || TOAST_TYPES.info;
       el.style.opacity = "1";
       el.style.transform = "translateX(-50%) translateY(0)";
 
       if (this.#timer) clearTimeout(this.#timer);
       this.#timer = setTimeout(() => {
         el.style.opacity = "0";
-        el.style.transform = "translateX(-50%) translateY(-20px)";
+        el.style.transform = "translateX(-50%) translateY(-8px)";
       }, type === "error" ? 4500 : 2000);
     }
 
@@ -134,26 +145,48 @@
         el.id = "dy-saver-toast";
         Object.assign(el.style, {
           position: "fixed",
-          top: "20px",
+          top: "22px",
           left: "50%",
-          transform: "translateX(-50%) translateY(-20px)",
-          background: "rgba(0,0,0,0.85)",
+          transform: "translateX(-50%) translateY(-8px)",
+          display: "flex",
+          alignItems: "flex-start",
+          gap: "10px",
+          background: "rgba(28,28,30,0.86)",
+          backdropFilter: "blur(20px) saturate(1.2)",
+          WebkitBackdropFilter: "blur(20px) saturate(1.2)",
           color: "#fff",
-          padding: "7px 16px",
-          borderRadius: "6px",
-          fontSize: "13px",
+          padding: "12px 16px",
+          borderRadius: "12px",
+          border: "1px solid rgba(255,255,255,0.14)",
+          boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
+          fontSize: "14px",
+          lineHeight: "1.45",
           fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
-          borderLeft: "3px solid transparent",
-          maxWidth: "80vw",
+          maxWidth: "440px",
           zIndex: "999999",
           pointerEvents: "none",
           opacity: "0",
-          transition: "opacity 0.3s, transform 0.3s",
+          transition: "opacity 200ms ease, transform 200ms ease",
           whiteSpace: "normal",
-          textAlign: "center",
+          textAlign: "left",
         });
+        const dot = document.createElement("span");
+        dot.className = "dy-saver-toast-dot";
+        Object.assign(dot.style, {
+          flex: "0 0 auto",
+          width: "9px",
+          height: "9px",
+          marginTop: "5px",
+          borderRadius: "50%",
+          background: TOAST_TYPES.info,
+        });
+        const text = document.createElement("span");
+        text.className = "dy-saver-toast-text";
+        el.append(dot, text);
         document.body.appendChild(el);
       }
+      this.#dot = el.querySelector(".dy-saver-toast-dot");
+      this.#text = el.querySelector(".dy-saver-toast-text");
       this.#el = el;
       return el;
     }
@@ -371,8 +404,11 @@
         )(message, sender, sendResponse);
       }
 
-      if (message.type === "CANCEL_ACTIVE_TASK") {
-        document.dispatchEvent(new CustomEvent("DY_CANCEL_ACTIVE_TASK"));
+      // 精确中断：只 abort requestId 匹配的那次请求（任务取消/暂停/send 超时）
+      if (message.type === "CANCEL_REQUEST") {
+        document.dispatchEvent(
+          new CustomEvent("DY_CANCEL_REQUEST", { detail: { requestId: message.requestId } }),
+        );
         sendResponse({ ok: true });
         return false;
       }
@@ -385,7 +421,7 @@
   // ---------- WorkSaver ----------
   // 作品详情 + 保存 (saver 现有)：保存按钮点击后补全视频链接并落库。
   class WorkSaver {
-    #fetchDetailByAwemeId(awemeId, timeoutMs = 5000) {
+    #fetchDetailByAwemeId(awemeId) {
       return new Promise((resolve) => {
         const requestId = "save_fb_" + Date.now() + "_" + Math.random().toString(36).slice(2);
         function onResult(event) {
@@ -398,7 +434,7 @@
         const timer = setTimeout(() => {
           document.removeEventListener("DY_FETCH_DETAIL_RESULT", onResult);
           resolve("");
-        }, timeoutMs);
+        }, WORK_SAVE_DETAIL_TIMEOUT);
         document.dispatchEvent(
           new CustomEvent("DY_FETCH_DETAIL_REQUEST", {
             detail: { awemeId, requestId },

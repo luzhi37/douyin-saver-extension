@@ -79,10 +79,15 @@ class Groups {
     const idField = domainStore.facade(domain).idField;
     const keys = await storage.getAllKeysByIndex(storeName, "groupId", groupId);
     if (keys.length > 0) {
+      const now = Date.now();
       await storage.patchBatch(
         storeName,
         keys.map((key) => ({ [idField]: key, groupId: defaultGroupId })),
-        (old) => (old ? { ...old, groupId: defaultGroupId } : null),
+        // 删除分组是用户的整理动作：与 MOVE 同口径推进 groupUpdatedAt（导入合并据它判新旧）
+        (old) =>
+          old && String(old.groupId || defaultGroupId) !== defaultGroupId
+            ? { ...old, groupId: defaultGroupId, groupUpdatedAt: now }
+            : null,
       );
     }
 

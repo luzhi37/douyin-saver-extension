@@ -59,6 +59,17 @@ function sm3Compress(v, block) {
   v[6] = (v[6] ^ G) >>> 0; v[7] = (v[7] ^ H) >>> 0;
 }
 
+// SM3 的 8 个 32 位大端字 → 32 字节；out 由调用方决定 Uint8Array 或普通 Array
+function writeWordsBE(v, out) {
+  for (let i = 0; i < 8; i++) {
+    out[i * 4] = v[i] >>> 24;
+    out[i * 4 + 1] = (v[i] >>> 16) & 0xff;
+    out[i * 4 + 2] = (v[i] >>> 8) & 0xff;
+    out[i * 4 + 3] = v[i] & 0xff;
+  }
+  return out;
+}
+
 // 平台：抖音 — SM3 哈希（ABogus 依赖）；标准 64 字节填充格式（用于 pa/ma 双重哈希，与 TikTokDownloader sm3_to_array→gmssl.sm3_hash 一致）
 function sm3Hash(data) {
   if (typeof data === "string") data = new TextEncoder().encode(data);
@@ -71,14 +82,7 @@ function sm3Hash(data) {
   dv.setBigUint64(0, BigInt(bits), false);
   const v = IV.slice();
   for (let off = 0; off < padLen; off += 64) sm3Compress(v, padded.subarray(off, off + 64));
-  const out = new Uint8Array(32);
-  for (let i = 0; i < 8; i++) {
-    out[i * 4] = v[i] >>> 24;
-    out[i * 4 + 1] = (v[i] >>> 16) & 0xff;
-    out[i * 4 + 2] = (v[i] >>> 8) & 0xff;
-    out[i * 4 + 3] = v[i] & 0xff;
-  }
-  return out;
+  return writeWordsBE(v, new Uint8Array(32));
 }
 
 // 平台：抖音 — SM3 摘要转字节数组（ABogus 依赖）
@@ -105,14 +109,7 @@ function abogusSum(str) {
   const bitLen = size * 8;
   for (let i = 3; i >= 0; i--) chunk.push((bitLen >>> (i * 8)) & 0xff);
   sm3Compress(v, new Uint8Array(chunk));
-  const out = new Array(32);
-  for (let i = 0; i < 8; i++) {
-    out[i * 4] = v[i] >>> 24;
-    out[i * 4 + 1] = (v[i] >>> 16) & 0xff;
-    out[i * 4 + 2] = (v[i] >>> 8) & 0xff;
-    out[i * 4 + 3] = v[i] & 0xff;
-  }
-  return out;
+  return writeWordsBE(v, new Array(32));
 }
 
 // 平台：抖音 — RC4 流加密（ABogus 依赖）

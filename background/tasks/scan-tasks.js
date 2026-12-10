@@ -1,7 +1,8 @@
-// background/tasks/scan-tasks.js — Tab 模式长任务（calibrateAll / calibrateStats / calibrateOne / fetchFollowing / fetchFavorites / fetchCollection / runCancelBatch / importUserWorks / syncWorks / importCandidate，另含短查询 resolveUserProfile / resolveAuthorStats）
+// background/tasks/scan-tasks.js — Tab 模式长任务（calibrateAll / calibrateStats / calibrateOne / fetchFollowing / fetchFavorites / fetchCollection / runCancelBatch / importUserWorks / syncWorks / importCandidate，另含短查询 resolveUserProfile / resolveProfileByUniqueId / resolveAuthorStats）
 // + 扫描分块确认写 createScanWriter（关注/点赞/收藏三扫描 Tab 与独立双模共用，independent-tasks 亦引用）
 
 import { CONFIG, formatters, utils, runtimeConfig } from "../core.js";
+import { userInfoByUniqueIdUrl } from "../../shared/douyin-urls.js";
 import { credentials } from "../identity/credentials.js";
 import { independentClient } from "../identity/independent-client.js";
 import { tabBridge } from "../identity/tab-bridge.js";
@@ -10,54 +11,100 @@ import { domainStore } from "../data/domain-store.js";
 import { runAuthorWorksImport } from "./author-works-import.js";
 import { independentTasks } from "./independent-tasks.js";
 import { taskRegistry } from "./task-registry.js";
+import { requestGate } from "./request-gate.js";
 
 // ---------- ScanTasks ----------
 // Tab 模式长任务（经 TabBridge 循环）
 class ScanTasks {
-  // 关注列表接口返回的 aweme_count/follower_count 是滞后快照值（与主页展示差异大），
-  // 逐用户请求 user/profile/other 用权威计数覆盖；列表接口的昵称/头像同样是列表快照，
+  // 关注列表接口返回的 aweme_count 是滞后快照值（与主页展示差异大），
+  // 逐用户请求 user/profile/other 用权威作品数覆盖；列表接口的昵称/头像同样是列表快照，
   // 一并按 profile 权威值刷新（空值保留旧值）——改名不走同步链路，靠校准收口。
   // fetchStats(secUid) 由调用方按模式提供（tab 转发 / 独立直连 / 本类 #fetchProfileUser 双模）；
-  // 单条失败静默跳过保留旧值。进度由 report(processed) 回调上报（任务坞 TASK_PROGRESS）。
-  // 返回实际处理条数（取消时 < list.length）
-  async calibrateStats(list, fetchStats, isCancelled, requestId, report) {
+  // 单条失败静默跳过保留旧值；限流连续命中由 rateGuard 退避/熔断（熔断后返回 aborted）。
+  // 批次休息按 API 请求单元累计：一位作者 = profile + post 两个请求（add(2)）。
+  // 返回 { processed, aborted }（取消时 processed < list.length；aborted = "RATE_LIMITED" 熔断）
+  async calibrateStats(list, fetchStats, isCancelled, requestId, report, batchKind) {
     let processed = 0;
-    // 闸门票据取消守卫：同一条车道上排队中的请求在任务取消时被丢弃
-    const gateOpts = { priority: 1, gatePriority: 1, isCancelled };
-    for (const entry of list) {
+    let aborted = "";
+    // 任务循环统一停止原因：取消优先，其次暂停；空串 = 继续
+    const stopReason = () => taskRegistry.stopReason(requestId);
+    // 闸门票据中断守卫：排队中命中取消/暂停的请求直接作废，不占车道
+    const gateOpts = { priority: 1, gatePriority: 1, stopReason };
+    const batcher = utils.createRequestBatcher(batchKind);
+    const rateGuard = utils.createRateLimitGuard({
+      shouldStop: stopReason,
+      onRateLimited: () => report(processed, { rateLimited: true }),
+    });
+    // 索引循环：PAUSED 不推进 idx，恢复后重发同一位作者（只重取，不产生写）
+    for (let idx = 0; idx < list.length; ) {
       if (isCancelled()) break;
       // 队列接入点 2：暂停请求在此让出
       await taskRegistry.checkpoint(requestId);
       if (isCancelled()) break;
-      processed += 1;
+      const entry = list[idx];
       const m = String(entry.profileUrl || "").match(/\/user\/([^/?#]+)/);
       if (m && m[1]) {
+        const req = taskRegistry.beginRequest(requestId);
         try {
-          const stats = await fetchStats(m[1], gateOpts);
-          entry.awemeCount = stats.awemeCount;
-          entry.followerCount = stats.followerCount;
-          // 档案字段（昵称/头像）同 profile 权威值：仅在取到非空值时覆盖，失败/空值保留旧值
-          if (stats.nickname) entry.nickname = stats.nickname;
-          if (stats.avatarLarger) entry.avatarLarger = stats.avatarLarger;
-        } catch (_e) {}
-        // 最近更新日期：作品第一页 max(create_time)；失败静默保留旧值（含未校准 0）
-        try {
-          const t = await this.#fetchLatestWorkTime(m[1], gateOpts);
-          if (t) entry.lastUpdateAt = t;
-        } catch (_e) {}
+          try {
+            const stats = await rateGuard.run(() => fetchStats(m[1], { ...gateOpts, signal: req.signal }));
+            entry.awemeCount = stats.awemeCount;
+            // 档案字段（昵称/头像）同 profile 权威值：仅在取到非空值时覆盖，失败/空值保留旧值
+            if (stats.nickname) entry.nickname = stats.nickname;
+            if (stats.avatarLarger) entry.avatarLarger = stats.avatarLarger;
+          } catch (e) {
+            const msg = String(e?.message || e);
+            if (msg === "PAUSED") continue; // 本条未判定：恢复后重取
+            if (msg === "RATE_LIMITED") {
+              aborted = msg;
+              break;
+            }
+            // 单条失败静默跳过保留旧值；CANCELLED 由下一轮循环条件收口
+          }
+          // 最近更新日期：作品第一页 max(create_time)；失败静默保留旧值（含未校准 0）
+          try {
+            const t = await rateGuard.run(() =>
+              this.#fetchLatestWorkTime(m[1], { ...gateOpts, signal: req.signal }),
+            );
+            if (t) entry.lastUpdateAt = t;
+          } catch (e) {
+            const msg = String(e?.message || e);
+            if (msg === "PAUSED") continue;
+            if (msg === "RATE_LIMITED") {
+              aborted = msg;
+              break;
+            }
+          }
+          // 两个请求均已尝试（失败也占用额度），按 2 次计入批次
+          batcher.add(2);
+        } finally {
+          req.release();
+        }
       }
+      idx += 1;
+      processed = idx;
       report(processed);
-      if (!isCancelled()) {
-        await new Promise((r) => setTimeout(r, runtimeConfig.randomDelay("syncFollowings")));
+      const hasMore = idx < list.length;
+      if (hasMore && !isCancelled()) {
+        const rested = await batcher.rest({
+          shouldStop: stopReason,
+          hasMore,
+        });
+        if (!rested) {
+          const stopped = await utils.sleepWithKeepalive(runtimeConfig.randomDelay(batchKind), {
+            shouldStop: stopReason,
+          });
+          if (stopped) continue;
+        }
       }
     }
-    return processed;
+    return { processed, aborted };
   }
 
   // 单用户校准：打开侧边栏时触发，取 profile/other
-  // 权威计数与档案字段（昵称/头像）后直接落库；options 端据返回值更新 state 与可见卡片。
+  // 权威作品数与档案字段（昵称/头像）后直接落库；options 端据返回值更新 state 与可见卡片。
   // domain 区分作者域：followings=原生关注域，candidates=候选域
-  async calibrateOne(uid, secUid, domain, sendResponse) {
+  async calibrateOne(uid, secUid, domain, sendResponse, latestCreateTime = 0) {
     try {
       if (!uid || !secUid || !domain) return sendResponse({ ok: false, error: "BAD_PARAMS" });
       const ds = domainStore.facade(domain);
@@ -65,17 +112,28 @@ class ScanTasks {
       // 先取数、再单事务补丁：网络等待期间用户可能移动/删除该记录，禁止把读到的
       // 整条旧快照写回（会覆盖 groupId 并复活已删记录）
       const stats = await this.#fetchProfileUser({ secUid });
-      const latest = (await this.#fetchLatestWorkTime(secUid).catch(() => 0)) || 0;
-      const fields = {
-        awemeCount: stats.awemeCount,
-        followerCount: stats.followerCount,
-      };
-      // 档案字段（昵称/头像）同 profile 权威值：仅在取到非空值时覆盖，空值保留旧值
-      if (stats.nickname) fields.nickname = stats.nickname;
-      if (stats.avatarLarger) fields.avatarLarger = stats.avatarLarger;
-      // 最近更新日期：作品第一页 max(create_time)；失败/为 0 时不写，保留旧值
-      if (latest) fields.lastUpdateAt = latest;
-      await domainStore.patchAuthors(domain, [{ uid: String(uid) }], () => fields);
+      // 侧栏首屏已取过同一 aweme/post 第一页时，由调用方带 max(create_time)*1000（毫秒）复用，
+      // 跳过第二次分页请求（同端点同参数的重复取数，2026-11-29）；0/非法值回退自取
+      let latest = 0;
+      const provided = Number(latestCreateTime);
+      if (Number.isFinite(provided) && provided > 0) {
+        latest = provided;
+      } else {
+        latest = (await this.#fetchLatestWorkTime(secUid).catch(() => 0)) || 0;
+      }
+      await domainStore.patchAuthors(domain, [{ uid: String(uid) }], (_item, old) => {
+        const fields = {
+          // 计数 0 值保护（红线 12，与 calibrateAll/mergeAndSaveAuthors 同口径）：部分账号
+          // profile/other 的 aweme_count 恒为 0，不得清掉已校准值/侧栏对账回写值
+          awemeCount: stats.awemeCount > 0 ? stats.awemeCount : old.awemeCount || 0,
+        };
+        // 档案字段（昵称/头像）同 profile 权威值：仅在取到非空值时覆盖，空值保留旧值
+        if (stats.nickname) fields.nickname = stats.nickname;
+        if (stats.avatarLarger) fields.avatarLarger = stats.avatarLarger;
+        // 最近更新日期：作品第一页 max(create_time)；失败/为 0 时不写，保留旧值
+        if (latest) fields.lastUpdateAt = latest;
+        return fields;
+      });
       const saved = await ds.get(String(uid));
       if (!saved) return sendResponse({ ok: false, error: "NOT_FOUND" });
       sendResponse({ ok: true, ...stats, lastUpdateAt: latest || saved.lastUpdateAt || 0 });
@@ -84,67 +142,103 @@ class ScanTasks {
     }
   }
 
-  // 作者域批量校准（工具弹窗手动触发，与同步流程彻底分离）：全部作者逐个取 profile/other
-  // 权威计数 + 档案字段（昵称/头像）+ lastUpdateAt，复用 calibrateStats 迭代器（进度经
-  // TASK_PROGRESS 上报，取消走 TaskRegistry）；收尾整批 patchAuthors 字段补丁落库——
+  // 校准启动取记录：整域/all/默认组保留 getAll（历史记录可能缺 groupId，索引不含它们；
+  // 默认组必须整域兜底），自定义组只读 groupId 索引主键再批量取记录，避免整域反序列化。
+  async #loadCalibrationGroup(domain, groupId) {
+    const gid = groupId == null ? "" : String(groupId);
+    if (!gid || gid === "all") {
+      return Object.values(await storage.getAll(domain));
+    }
+    if (gid === CONFIG.GROUPS.DEFAULT_ID) {
+      // 历史记录可能缺 groupId（逻辑上属于默认组），索引范围查不到，必须整域取后过滤；
+      // 但也不能把其他分组的作者一起校准
+      return Object.values(await storage.getAll(domain)).filter(
+        (item) => String(item?.groupId || CONFIG.GROUPS.DEFAULT_ID) === gid,
+      );
+    }
+    const keys = await storage.getAllKeysByIndex(
+      domain,
+      "groupId",
+      IDBKeyRange.only(gid),
+    );
+    if (keys.length === 0) return [];
+    const records = await storage.getBatch(domain, keys);
+    return records.filter(Boolean);
+  }
+
+  // 作者域分组批量校准（工具弹窗手动触发，与同步流程彻底分离）：选中分组内作者逐个取
+  // profile/other 权威作品数 + 档案字段（昵称/头像）+ lastUpdateAt，复用 calibrateStats 迭代器
+  //（进度经 TASK_PROGRESS 上报，取消走 TaskRegistry）；收尾整批 patchAuthors 字段补丁落库——
   // update-only（任务期间被删除的作者不复活）、0 值保护生效、groupId 不参与写回；
   // patched>0 才广播 STORE_CHANGED。取消时已校准部分照常落库（与旧行为一致）。
-  async calibrateAll(domain, sendResponse, taskId) {
+  // groupId "all" = 整域；缺失/空串同样按整域处理（#loadCalibrationGroup 兼容）；
+  // 缺失 groupId 的记录归「未分组」
+  async calibrateAll(domain, sendResponse, taskId, groupId = "all") {
     // 单实现内部逐条 loadMode()；开头解析一次供 registry.mode 决定 CANCEL_TASK 是否转发页面侧中断
     const mode = (await independentClient.loadMode()) ? "independent" : "tab";
     const kind = domain === CONFIG.STORAGE_KEYS.CANDIDATES ? "calibrateCandidates" : "calibrateFollowings";
-    // 启动前校验：空域无需登记任务（直接 ack 错误，坞行由 starter 的 fail 收口）
-    const recordMap = await storage.getAll(domain);
-    const all = Object.values(recordMap);
+    const limitKey = domain === CONFIG.STORAGE_KEYS.CANDIDATES ? "CANDIDATES" : "FOLLOWINGS";
+    const limit = Math.max(1, Math.floor(Number(CONFIG.CALIBRATE[limitKey])));
+    // 启动前校验：空域/空分组无需登记任务（直接 ack 错误，坞行由 starter 的 fail 收口）
+    const all = await this.#loadCalibrationGroup(domain, groupId);
     if (all.length === 0) return sendResponse({ ok: false, error: "EMPTY" });
+    // 作者域没有「确认移入」状态机，按最近更新日期升序取前 N 位：校准成功后该字段前移，
+    // 下一轮自然轮到后面的作者。lastUpdateAt 为 0 的作者可能反复留在队首，用户可调大上限。
+    const ordered = all.slice().sort(
+      (a, b) => (Number(a.lastUpdateAt) || 0) - (Number(b.lastUpdateAt) || 0),
+    );
+    const batch = ordered.slice(0, limit);
 
     const task = taskRegistry.start({
-      taskId, kind, mode, domain, total: all.length,
+      taskId, kind, mode, domain, total: batch.length,
     });
     if (!task) return sendResponse({ ok: false, error: "QUEUE_FULL" });
     const requestId = task.taskId;
     const isCancelled = () => taskRegistry.isCancelled(requestId);
-    sendResponse({ ok: true, requestId, taskId: requestId, total: all.length, status: task.status });
+    sendResponse({ ok: true, requestId, taskId: requestId, total: batch.length, status: task.status });
 
-    const report = (processed) => {
+    const report = (processed, extra = {}) => {
       taskRegistry.update(requestId, { processed });
       utils.emitTaskProgress(requestId, {
-        kind, domain, processed, collected: processed, total: all.length,
-        phase: "calibrate", elapsed: Date.now() - task.startedAt,
+        kind, domain, processed, collected: processed, total: batch.length,
+        phase: "calibrate", rateLimited: false, ...extra,
+        elapsed: Date.now() - task.startedAt,
       });
     };
     try {
       // 队列接入点 1：排队/暂停时在此挂起
       await taskRegistry.waitForTurn(requestId);
-      const processed = await this.calibrateStats(
-        all,
+      const { processed, aborted } = await this.calibrateStats(
+        batch,
         (secUid, gateOpts) => this.#fetchProfileUser({ secUid, gateOpts }),
         isCancelled,
         requestId,
         report,
+        kind,
       );
       const cancelled = isCancelled();
       // 只回写实际处理过的前缀：取消/中止后未校准条目不参与补丁，避免用启动快照
-      // 覆盖任务期间其它入口（侧栏单用户校准）刚写入的值
-      const result = await domainStore.patchAuthors(domain, all.slice(0, processed), (f, old) => ({
+      // 覆盖任务期间其它入口（侧栏单用户校准）刚写入的值；熔断同样保留已完成前缀
+      const result = await domainStore.patchAuthors(domain, batch.slice(0, processed), (f, old) => ({
         // 计数仅在校准取到 >0 值时覆盖（0 值保留旧值），与合并落库同一保护口径
-        followerCount: f.followerCount > 0 ? f.followerCount : old.followerCount || 0,
         awemeCount: f.awemeCount > 0 ? f.awemeCount : old.awemeCount || 0,
         lastUpdateAt: f.lastUpdateAt > 0 ? f.lastUpdateAt : old.lastUpdateAt || 0,
         nickname: f.nickname || old.nickname,
         avatarLarger: f.avatarLarger || old.avatarLarger,
       }));
       if (result.patched > 0) utils.sendMessageSafe({ type: "STORE_CHANGED", domain });
-      taskRegistry.finish(requestId, { status: cancelled ? "cancelled" : "done" });
+      const status = aborted ? "failed" : cancelled ? "cancelled" : "done";
+      taskRegistry.finish(requestId, { status, error: aborted });
       utils.emitTaskDone(requestId, {
-        kind, domain, ok: true, cancelled, timedOut: cancelled,
-        processed, total: all.length, elapsed: Date.now() - task.startedAt,
+        kind, domain, ok: !aborted, cancelled, timedOut: cancelled,
+        error: aborted,
+        processed, total: batch.length, elapsed: Date.now() - task.startedAt,
         updated: result.patched, changed: result.patched,
       });
     } catch (err) {
       taskRegistry.finish(requestId, { status: "failed", error: err.message });
       utils.emitTaskDone(requestId, {
-        kind, domain, ok: false, error: err.message, processed: 0, total: all.length,
+        kind, domain, ok: false, error: err.message, processed: 0, total: batch.length,
         elapsed: Date.now() - task.startedAt, updated: 0, changed: 0,
       });
     }
@@ -163,16 +257,26 @@ class ScanTasks {
       if (!user.uid) throw new Error("PROFILE_FETCH_FAILED");
       const record = formatters.formatAuthorFromProfile(user);
       record.lastUpdateAt = (await this.#fetchLatestWorkTime(secUid, gateOpts).catch(() => 0)) || 0;
-      const result = await domainStore.mergeAndSaveAuthors(CONFIG.STORAGE_KEYS.CANDIDATES, [record]);
-      // 回读落库记录与分组名（merge 内部不回传旧分组）：added=0 即作者已在候选域，
+      const result = await domainStore.mergeAndSaveAuthors(
+        CONFIG.STORAGE_KEYS.CANDIDATES,
+        [record],
+        { lost: false },
+      );
+      // 回读落库记录与分组名（merge 内部不回传旧分组；no-op 时才回读）：added=0 即作者已在候选域，
       // 配 groupName 让 toast 能提示「已存在 / 位于哪个组」；单键 + 小列表读取代价可忽略
       const facade = domainStore.facade(CONFIG.STORAGE_KEYS.CANDIDATES);
-      const [saved, groupList] = await Promise.all([facade.get(record.uid), facade.getGroups()]);
+      const saved = result.written[0] || await facade.get(record.uid);
+      const groupList = await facade.getGroups();
       const groups = groupList.length ? groupList : domainStore.defaultGroups(CONFIG.STORAGE_KEYS.CANDIDATES);
       const groupName = groups.find((g) => g.id === (saved?.groupId || CONFIG.GROUPS.DEFAULT_ID))?.name || "未分组";
       // 内容真有变化才广播：重复收录同一作者（字段全等）是 no-op，不该触发 options 重载
       if (result.changed > 0) {
-        utils.sendMessageSafe({ type: "STORE_CHANGED", domain: CONFIG.STORAGE_KEYS.CANDIDATES });
+        utils.sendMessageSafe({
+          type: "STORE_CHANGED",
+          domain: CONFIG.STORAGE_KEYS.CANDIDATES,
+          upserts: result.written,
+          addedIds: result.addedIds,
+        });
       }
       sendResponse({ ok: true, candidate: saved || record, added: result.added, updated: result.updated, groupName });
     } catch (err) {
@@ -191,6 +295,14 @@ class ScanTasks {
         independentTasks.fetchWorksPage(secUid, "", resolve, gateOpts),
       );
       if (resp?.ok && Array.isArray(resp.works)) works = resp.works;
+      // 任务中断必须上抛：fetchWorksPage 走响应回调，暂停/取消在此不会自然抛出
+      else if (resp && !resp.ok && (resp.error === "PAUSED" || resp.error === "CANCELLED")) {
+        throw new Error(resp.error);
+      }
+      // 限流必须上抛（由 rateGuard 退避/熔断并上报）；其余失败仍静默保留旧值
+      else if (resp && !resp.ok && utils.isRateLimitError(resp.error || "")) {
+        throw new Error(resp.error || "RATE_LIMITED");
+      }
     } else {
       const resp = await tabBridge.sendAsync(
         "FETCH_WORKS_PAGE",
@@ -198,6 +310,9 @@ class ScanTasks {
         gateOpts || undefined,
       );
       if (resp?.ok && Array.isArray(resp.works)) works = resp.works;
+      else if (resp && !resp.ok && utils.isRateLimitError(resp.error || "")) {
+        throw new Error(resp.error || "RATE_LIMITED");
+      }
     }
     let max = 0;
     for (const w of works) {
@@ -210,7 +325,7 @@ class ScanTasks {
   // 作者档案取数（双模）：独立直连 profile/other；Tab 转发 FETCH_PROFILE_OTHER。
   // 入参 `{ secUid, uid }` 二选一：uid 走 `user_id`（数字 uid 反查 sec_uid），
   // secUid 走 `sec_user_id`（既有校准/候选入库路径）。
-  // 返回归一化 user 摘要（计数 + 档案字段）；原始字段抽取与 inject 侧
+  // 返回归一化 user 摘要（作品数 + 档案字段）；原始字段抽取与 inject 侧
   // FETCH_PROFILE_OTHER 结果对象的扁平化保持一致（calibrateOne / importCandidate / resolveUserProfile 共用）
   async #fetchProfileUser({ secUid = "", uid = "", gateOpts = null } = {}) {
     const lookup = uid ? { user_id: String(uid) } : { sec_user_id: secUid };
@@ -225,7 +340,6 @@ class ScanTasks {
       const user = data.user;
       return {
         awemeCount: user.aweme_count || 0,
-        followerCount: user.follower_count || 0,
         nickname: user.nickname || "",
         uniqueId: user.unique_id || "",
         avatarLarger: ((user.avatar_larger && user.avatar_larger.url_list) || [])[0] || "",
@@ -241,7 +355,6 @@ class ScanTasks {
     if (!resp?.ok) throw new Error(resp?.error || "PROFILE_FETCH_FAILED");
     return {
       awemeCount: resp.awemeCount || 0,
-      followerCount: resp.followerCount || 0,
       nickname: resp.nickname || "",
       uniqueId: resp.uniqueId || "",
       avatarLarger: resp.avatarLarger || "",
@@ -256,7 +369,7 @@ class ScanTasks {
     try {
       const id = String(uid || "").trim();
       if (!/^\d{5,20}$/.test(id)) return sendResponse({ ok: false, error: "BAD_UID" });
-      const user = await this.#fetchProfileUser({ uid: id });
+      const user = await this.#fetchProfileUser({ uid: id, gateOpts: { priority: 2 } });
       if (!user.secUid) return sendResponse({ ok: false, error: "UID_NOT_FOUND" });
       sendResponse({
         ok: true,
@@ -271,8 +384,92 @@ class ScanTasks {
     }
   }
 
+  // 抖音号（unique_id）→ 主页链接（工具弹窗只读查询，双模同路径）：网页版 v2
+  // user/info 同域直连，免签名、免 Cookie，不依赖抖音页签；不落库、不广播。
+  // 旧版接口没有数字化 uid，响应 uid 可能为空，调用方只用 secUid 拼主页 URL。
+  async resolveProfileByUniqueId(uniqueId, sendResponse) {
+    try {
+      const id = String(uniqueId || "").trim();
+      if (!/^[A-Za-z0-9_.-]{2,30}$/.test(id)) return sendResponse({ ok: false, error: "BAD_UNIQUE_ID" });
+      const user = await this.#fetchUserInfoByUniqueId(id);
+      sendResponse({
+        ok: true,
+        uid: user.uid || "",
+        secUid: user.secUid,
+        nickname: user.nickname || "",
+        uniqueId: user.uniqueId || id,
+        awemeCount: user.awemeCount || 0,
+        profileUrl: CONFIG.URL_BASE + "/user/" + user.secUid,
+      });
+    } catch (err) {
+      sendResponse({ ok: false, error: this.#mapUniqueIdError(err) });
+    }
+  }
+
+  // v2 user/info 直连：只依赖 host 权限，不参与 a_bogus/webSign；经 RequestGate
+  // priority 2 与长任务共用车道，交互式查询可插队。响应 body 恒为 HTTP 200，
+  // 业务码看 status_code（5=查无此号）。
+  async #fetchUserInfoByUniqueId(uniqueId) {
+    const release = await requestGate.acquire({ priority: 2 });
+    if (typeof release !== "function") throw new Error(release?.error || "CANCELLED");
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), CONFIG.TIMEOUT.REQUEST);
+    let resp, raw;
+    try {
+      resp = await fetch(userInfoByUniqueIdUrl(uniqueId), {
+        credentials: "include",
+        cache: "no-store",
+        referrer: "https://www.douyin.com/",
+        referrerPolicy: "unsafe-url",
+        headers: { Accept: "application/json, text/plain, */*" },
+        signal: controller.signal,
+      });
+      raw = await resp.text();
+    } finally {
+      clearTimeout(tid);
+      release();
+    }
+    if (!raw || !raw.trim()) throw new Error("RATE_LIMITED");
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch (_e) {
+      throw new Error("INVALID_JSON");
+    }
+    if (data.status_code !== undefined && data.status_code !== 0) {
+      const err = new Error("API_ERROR(" + data.status_code + ")");
+      err.statusCode = data.status_code;
+      throw err;
+    }
+    const user = data.user_info || {};
+    if (!user.sec_uid) throw new Error("UNIQUE_ID_NOT_FOUND");
+    return {
+      uid: String(user.uid || ""),
+      secUid: user.sec_uid,
+      nickname: user.nickname || "",
+      uniqueId: user.unique_id || "",
+      awemeCount: user.aweme_count || 0,
+    };
+  }
+
+  // v2 user/info 错误归一：status_code=5 参数不合法（查无此号）；403/429 限流；
+  // fetch 中断/网络异常单独归一，便于 UI toast。
+  #mapUniqueIdError(err) {
+    const msg = err?.message || String(err);
+    const m = msg.match(/status_code=(\d+)/);
+    const code = Number(err?.statusCode || (m ? m[1] : 0));
+    if (code === 5) return "UNIQUE_ID_NOT_FOUND";
+    if (code === 2096) return "USER_PRIVATE";
+    if (code === 8) return "LOGIN_REQUIRED";
+    if (code === 403 || code === 429 || /HTTP\s*(403|429)/.test(msg)) return "RATE_LIMITED";
+    if (/aborted|AbortError/i.test(msg)) return "TIMEOUT";
+    if (/Failed to fetch|NetworkError/i.test(msg)) return "NETWORK";
+    return msg;
+  }
+
   // 作者档案统计（侧栏作者头只读查询，双模）：与候选入库/校准共用 #fetchProfileUser
-  // 取 profile/other 的权威作品数/粉丝数；不落库、不广播（作者域落库由校准链路负责）
+  // 取 profile/other 的权威作品数；不落库、不广播（作者域落库由校准链路负责）
   async resolveAuthorStats(secUid, sendResponse) {
     try {
       const id = String(secUid || "").trim();
@@ -285,7 +482,6 @@ class ScanTasks {
         nickname: user.nickname || "",
         avatarLarger: user.avatarLarger || "",
         awemeCount: user.awemeCount || 0,
-        followerCount: user.followerCount || 0,
       });
     } catch (err) {
       sendResponse({ ok: false, error: this.#mapProfileError(err) });
@@ -324,6 +520,8 @@ class ScanTasks {
     });
   }
 
+  // 与 independent-tasks.js runIndependentScan 同构：取消/暂停/批次休息/限流语义改动必须
+  // 两处同步。合并为 runPagedScan 需专项回归（暂停/取消/限流/批次休息），当前保留双实现。
   // 关注/点赞/收藏分页扫描通用循环（Tab）：三者仅消息名/延迟档/页大小/游标键/收尾形状不同。
   // 任务坞统一生命周期：start（全局单飞）→ 立即 ack → TASK_PROGRESS（逐页计数）→
   // 分块确认写 → 终态结论 → TASK_DONE。首段/进度/收尾由 startScanTask/makeScanReporter/
@@ -344,6 +542,13 @@ class ScanTasks {
     let lastError = "";
     let total = 0;
     const report = makeScanReporter(requestId, task, kind, persist, writer);
+    // 批次休息按页计 1 次请求；限流守卫按任务实例累计，退避期间立即上报 rateLimited
+    const stopReason = () => taskRegistry.stopReason(requestId);
+    const batcher = utils.createRequestBatcher(kind);
+    const rateGuard = utils.createRateLimitGuard({
+      shouldStop: stopReason,
+      onRateLimited: () => report(total, hasMore, { rateLimited: true }),
+    });
     try {
       // 键集快照在 try 内取（IDB 异常走 catch 收尾，防 RUNNING 泄漏卡死 isBusy 门禁）
       await writer.snapshot();
@@ -351,12 +556,26 @@ class ScanTasks {
         // 队列接入点 2：暂停请求在此让出（挂起前冲刷当前块）
         await taskRegistry.checkpoint(requestId, { onSuspend: () => writer.flush() });
         if (isCancelled()) break;
-        const resp = await tabBridge.sendAsync(
-          fetchPage,
-          { ...extra, [pageKey]: cursor, count: pageSize, timeout: CONFIG.TIMEOUT.REQUEST },
-          { priority: 1, isCancelled },
-        );
+        let resp;
+        const req = taskRegistry.beginRequest(requestId);
+        try {
+          resp = await rateGuard.run(() =>
+            tabBridge.sendAsync(
+              fetchPage,
+              { ...extra, [pageKey]: cursor, count: pageSize, timeout: CONFIG.TIMEOUT.REQUEST },
+              { priority: 1, stopReason, signal: req.signal },
+            ),
+          );
+        } catch (e) {
+          const msg = String(e?.message || e) || "FETCH_FAILED";
+          if (msg === "PAUSED") continue; // 本页未完成：恢复后从同一游标重发
+          lastError = msg;
+          break;
+        } finally {
+          req.release();
+        }
         if (isCancelled()) break;
+        batcher.add(1);
         if (resp?.ok && Array.isArray(resp.items)) {
           for (const w of resp.items) {
             if (w && w[writer.ds.idField]) await writer.add(w);
@@ -370,7 +589,16 @@ class ScanTasks {
         }
         report(total, hasMore);
         if (hasMore && !isCancelled()) {
-          await new Promise((r) => setTimeout(r, runtimeConfig.randomDelay(delayKind)));
+          const rested = await batcher.rest({
+            shouldStop: stopReason,
+            hasMore,
+          });
+          if (!rested) {
+            const stopped = await utils.sleepWithKeepalive(runtimeConfig.randomDelay(delayKind), {
+              shouldStop: stopReason,
+            });
+            if (stopped) continue;
+          }
         }
       }
       return finishScanTask({
@@ -418,11 +646,11 @@ class ScanTasks {
   async importUserWorks(secUid, sendResponse, taskId) {
     return runAuthorWorksImport(
       secUid,
-      async (cursor, isCancelled) => {
+      async (cursor, signal, stopReason) => {
         const resp = await tabBridge.sendAsync(
           "FETCH_WORKS_PAGE",
           { secUid, cursor, count: CONFIG.PAGE.POST, timeout: CONFIG.TIMEOUT.REQUEST },
-          { priority: 1, isCancelled },
+          { priority: 1, stopReason, signal },
         );
         if (!resp?.ok || !Array.isArray(resp.works)) throw new Error(resp?.error || "FETCH_FAILED");
         return {
@@ -448,11 +676,11 @@ class ScanTasks {
       domain: persistDomain,
       sendResponse,
       taskId,
-      cancelOne: async (awemeId, isCancelled) =>
+      cancelOne: async (awemeId, signal, stopReason) =>
         tabBridge.sendAsync(
           tabType,
           { awemeId, timeout: CONFIG.TIMEOUT.REQUEST },
-          { priority: 1, isCancelled },
+          { priority: 1, stopReason, signal },
         ),
     });
   }
@@ -465,17 +693,16 @@ class ScanTasks {
       taskId,
       // Tab 模式与独立模式共用同一条请求车道：间隔取同一 runtimeConfig 键，
       // 排队期间取消则 sendAsync 直接回 CANCELLED
-      fetchOne: async (awemeId, isCancelled) => {
-        let resp;
-        try {
-          resp = await tabBridge.sendAsync(
-            "FETCH_WORK_DETAIL",
-            { awemeId, timeout: CONFIG.TIMEOUT.REQUEST },
-            { priority: 1, interval: runtimeConfig.randomDelay("syncWorks"), isCancelled },
-          );
-        } catch (err) {
-          resp = { ok: false, error: err?.message || "CANCELLED" };
-        }
+      fetchOne: async (awemeId, signal, stopReason) => {
+        const resp = await tabBridge.sendAsync(
+          "FETCH_WORK_DETAIL",
+          { awemeId, timeout: CONFIG.TIMEOUT.REQUEST },
+          { priority: 1, interval: runtimeConfig.randomDelay("syncWorks"), stopReason, signal },
+        );
+        // 详情为空是「响应成功但作品不存在」，不是请求异常：inject 回 ok:true + work:null，
+        // 旧版本/桥接层把 ok 覆写为 false 时，只要响应带 work 字段且无 error 也按 null 处理。
+        // 两个分支都只把真正的异常交给 throw，供 runSyncWorks 归入 failedAwemeIds（可重试）。
+        if (resp && !resp.error && "work" in resp) return { work: resp.work || null };
         if (!resp?.ok) throw new Error(resp?.error || "UNKNOWN");
         return { work: resp.work || null };
       },
@@ -592,14 +819,14 @@ async function flushSyncWorks(pending) {
 // processed = 已判定条数（ok+failed，循环不变量 ==i）：取消/熔断退出时 < total，未判定部分以 skipped 回报
 function finishSyncWorks(
   requestId,
-  { processed = 0, total = 0, refreshed = 0, failed = 0, failedAwemeIds = [], skipped = 0, changed = 0, error = "", cancelled = false } = {},
+  { processed = 0, total = 0, refreshed = 0, failed = 0, failedAwemeIds = [], invalidAwemeIds = [], skipped = 0, changed = 0, error = "", cancelled = false } = {},
 ) {
   const fatal = error || (refreshed === 0 && failed === 0 && skipped === 0 ? "NO_WORKS_COLLECTED" : "");
   utils.emitTaskDone(requestId, {
     kind: "syncWorks", domain: CONFIG.STORAGE_KEYS.WORKS,
     ok: !fatal, cancelled,
     processed, total,
-    refreshed, failed, failedAwemeIds, skipped, changed, error: fatal,
+    refreshed, failed, failedAwemeIds, invalidAwemeIds, skipped, changed, error: fatal,
   });
 }
 
@@ -619,11 +846,11 @@ async function startScanTask({ taskId, kind, mode, domain, total = 0, sendRespon
 
 // 扫描族公共进度上报：processed = writer.collected；total/hasMore 由循环推进后传入
 function makeScanReporter(requestId, task, kind, domain, writer) {
-  return (total, hasMore) => {
+  return (total, hasMore, extra = {}) => {
     taskRegistry.update(requestId, { processed: writer.collected, total });
     utils.emitTaskProgress(requestId, {
       kind, domain, processed: writer.collected, collected: writer.collected,
-      total, hasMore, elapsed: Date.now() - task.startedAt,
+      total, hasMore, rateLimited: false, ...extra, elapsed: Date.now() - task.startedAt,
     });
   };
 }
@@ -666,7 +893,7 @@ async function finishScanTask({ requestId, task, kind, domain, writer, lastError
 }
 
 // syncWorks 双模共用循环壳：逐条取详情 → 块满字段补丁落库 → report → 批间暂停。
-// 双模差异收敛在 fetchOne(awemeId, isCancelled) 注入：返回 { work }（null = 响应成功但
+// 双模差异收敛在 fetchOne(awemeId, signal, stopReason) 注入：返回 { work }（null = 响应成功但
 // 无详情，计一条失败）；请求错误 throw Error(message)，message 即错误码。错误分类单一
 // 出处：CANCELLED 仅本任务真被取消时中止（Tab 页面侧中断是 taskId-less 全局单槽，可能由
 // 其他任务的取消转发触发，不得误杀）；RATE_LIMITED/HTTP 429 退避重试同一条，连续达上限
@@ -686,6 +913,9 @@ async function runSyncWorks({ mode, awemeIds, sendResponse, taskId, preflight = 
   let acked = false;
   const pending = [];
   const failedAwemeIds = [];
+  // 失效 = 响应成功但详情为空（作品已删除/不可见），与「请求异常（超时/429/5xx/NO_COOKIE）」
+  // 分开：只有前者可被确认移入「稍后删除」，后者留在源分组等下一轮重试
+  const invalidAwemeIds = [];
   let ok = 0,
     failed = 0,
     skipped = 0,
@@ -699,20 +929,28 @@ async function runSyncWorks({ mode, awemeIds, sendResponse, taskId, preflight = 
     changed += await flushSyncWorks(pending);
   };
   const isCancelled = () => taskRegistry.isCancelled(requestId);
-  // 暂停也是取消感知：批间长暂停期间按「暂停」提前让出，随即在 checkpoint 挂起
-  const pauseAware = () => isCancelled() || taskRegistry.isPauseRequested(requestId);
+  // 取消/暂停统一停止原因：批间长暂停、退避、条间延迟均据此提前让出
+  const stopReason = () => taskRegistry.stopReason(requestId);
+  // 批次休息：按条计 1 次请求；末条（i === total - 1）不休息
+  const batcher = utils.createRequestBatcher("syncWorks");
   // 进度逐条上报（与取消族同节奏，消息速率 ≈ 条目速率，由 RequestGate 间隔约束）；
   // rateLimited 恒在载荷中（普通上报 false）保证坞行的限流瞬态可靠复位，extra 由限速分支覆写
   const report = (index, extra = {}) => {
-    taskRegistry.update(requestId, { processed: index + 1, ok, failed, skipped, changed });
+    // invalid 一并写入注册表：快照（GET_TASK_STATE / TASK_QUEUE_CHANGED）携带它，
+    // 暂停期间重开页面时坞行三桶才能还原（否则失效桶归零、未完成虚增）
+    taskRegistry.update(requestId, { processed: index + 1, ok, failed, skipped, changed, invalid: invalidAwemeIds.length });
     utils.emitTaskProgress(requestId, {
       kind: "syncWorks", domain: CONFIG.STORAGE_KEYS.WORKS,
       processed: index + 1, total, ok, failed, skipped, changed,
+      // 「失效」（详情为空）是 failed 的子集，坞行运行态也要显示三桶，故单独带上计数
+      invalid: invalidAwemeIds.length,
       rateLimited: false, elapsed: Date.now() - task.startedAt, ...extra,
     });
   };
   // 单条错误分类（异常与响应 error 双入口归一后共用）：返回 "break" | "retry" | "fail"
   const classifyError = async (errMsg, index) => {
+    // 暂停中断的在途请求不是失败：回到本轮重发同一条（索引由调用方回退）
+    if (errMsg === "PAUSED") return "paused";
     if (errMsg === "CANCELLED") return isCancelled() ? "break" : "fail";
     if (errMsg === "RATE_LIMITED" || errMsg.startsWith("HTTP 429")) {
       rateLimitHits++;
@@ -721,10 +959,11 @@ async function runSyncWorks({ mode, awemeIds, sendResponse, taskId, preflight = 
           CONFIG.SYNC.RATE_LIMIT_BACKOFF_MAX,
           CONFIG.SYNC.RATE_LIMIT_BACKOFF * 2 ** (rateLimitHits - 1),
         );
-        // 限流状态立即上报：坞行徽标 RATE_LIMITED + 摘要「退避重试中」；
+        // 限流状态立即上报：坞行状态词转限速态，摘要末尾追加「已触发限流」；
         // processed 停在 index——在途条目尚未判定，不计入已同步
         report(index - 1, { rateLimited: true });
-        await utils.sleepWithKeepalive(backoff);
+        const stopped = await utils.sleepWithKeepalive(backoff, { shouldStop: stopReason });
+        if (stopped) return stopped === "PAUSED" ? "paused" : "break";
         return "retry"; // for 自增抵消，重试同一条
       }
     }
@@ -752,8 +991,9 @@ async function runSyncWorks({ mode, awemeIds, sendResponse, taskId, preflight = 
       // 队列接入点 2：暂停请求在此让出——先落库 checkpoint，再挂起给插队任务让路
       await taskRegistry.checkpoint(requestId, { onSuspend: flush });
       if (isCancelled()) break;
+      const req = taskRegistry.beginRequest(requestId);
       try {
-        const { work } = await fetchOne(awemeIds[i], isCancelled);
+        const { work } = await fetchOne(awemeIds[i], req.signal, stopReason);
         if (work) {
           pending.push(work);
           ok++;
@@ -761,22 +1001,35 @@ async function runSyncWorks({ mode, awemeIds, sendResponse, taskId, preflight = 
         } else {
           failed++;
           failedAwemeIds.push(awemeIds[i]);
+          invalidAwemeIds.push(awemeIds[i]);
         }
       } catch (e) {
         const errMsg = e && e.name === "AbortError" ? "TIMEOUT" : String(e?.message || e || "UNKNOWN");
         const verdict = await classifyError(errMsg, i);
         if (verdict === "break") break;
-        if (verdict === "retry") {
-          i--; // for 自增抵消，重试同一条
+        if (verdict === "retry" || verdict === "paused") {
+          i--; // for 自增抵消，暂停/重试同一条
           continue;
         }
         failed++;
         failedAwemeIds.push(awemeIds[i]);
+      } finally {
+        req.release();
       }
       if (pending.length >= CONFIG.SYNC.SCAN_CHUNK) await flush();
+      batcher.add(1);
       report(i);
       if (!isCancelled()) {
-        await utils.pauseWithKeepalive(i, total, "syncWorks", { pace: false, isCancelled: pauseAware });
+        const rested = await batcher.rest({
+          shouldStop: stopReason,
+          hasMore: i < total - 1,
+        });
+        if (!rested) {
+          const stopped = await utils.sleepWithKeepalive(runtimeConfig.randomDelay("syncWorks"), {
+            shouldStop: stopReason,
+          });
+          if (stopped) continue; // 本条已判定，暂停后从下一条继续
+        }
       }
     }
     // 中止路径（取消/熔断）与正常退出共用同一口径：i 起全部未判定 → skipped
@@ -795,6 +1048,7 @@ async function runSyncWorks({ mode, awemeIds, sendResponse, taskId, preflight = 
       refreshed: ok,
       failed,
       failedAwemeIds,
+      invalidAwemeIds,
       skipped,
       changed,
       error: fatalError,
@@ -810,7 +1064,7 @@ async function runSyncWorks({ mode, awemeIds, sendResponse, taskId, preflight = 
       kind: "syncWorks", domain: CONFIG.STORAGE_KEYS.WORKS,
       ok: false, error: errMsg,
       processed: ok + failed, total,
-      refreshed: ok, failed, skipped, changed, failedAwemeIds,
+      refreshed: ok, failed, skipped, changed, failedAwemeIds, invalidAwemeIds,
     });
   }
 }
@@ -818,7 +1072,7 @@ async function runSyncWorks({ mode, awemeIds, sendResponse, taskId, preflight = 
 // 批量「取消并移除」双模共用循环壳：逐条远端取消 → 分块确认删（createCancelWriter：
 // 远端成功 id 进缓冲满块即删，失败/被杀无僵尸记录、无假已取消结论——未发送尾部条目本地
 // 保留）→ 终态冲刷余块 → STORE_CHANGED 仅终态一次（deletedIds>0）。取数差异收敛在
-// cancelOne(awemeId) 注入，返回 { ok, error? }（Tab 车道 CANCELLED = 页面中断未完成，
+// cancelOne(awemeId, signal, stopReason) 注入，返回 { ok, error? }（Tab 车道 CANCELLED = 页面中断未完成，
 // 不计成功也不计失败；独立直连无该形态）
 async function runCancelTask({ mode, awemeIds, kind, domain, sendResponse, taskId, cancelOne }) {
   if (!Array.isArray(awemeIds) || awemeIds.length === 0) {
@@ -834,16 +1088,34 @@ async function runCancelTask({ mode, awemeIds, kind, domain, sendResponse, taskI
 
   const errors = [];
   let attempted = 0; // 已结算条数（report 恰调一次/条）：终态 processed 用，cancelled 时 < total
+  let aborted = ""; // 限流熔断等中止原因（非取消）
+  let currentIndex = 0;
   const total = awemeIds.length;
+  // 取消/暂停统一停止原因：请求、批间休息、条间延迟共用
+  const stopReason = () => taskRegistry.stopReason(requestId);
+  // 批次休息按条计 1 次请求；限流熔断时停止循环，已删块保留、剩余条目未处理
+  const batcher = utils.createRequestBatcher(kind);
   const report = (index, stepStatus, awemeId) => {
     attempted = index + 1;
     taskRegistry.update(requestId, { processed: index + 1, failed: errors.length });
     utils.emitTaskProgress(requestId, {
       kind, domain, processed: index + 1, total,
-      index, stepStatus, awemeId, failed: errors.length,
+      index, stepStatus, awemeId, failed: errors.length, rateLimited: false,
       elapsed: Date.now() - task.startedAt,
     });
   };
+  // 限流退避期间不推进计数：processed 停在当前条目之前
+  const reportRateLimited = (index) => {
+    taskRegistry.update(requestId, { processed: index, failed: errors.length });
+    utils.emitTaskProgress(requestId, {
+      kind, domain, processed: index, total, index, failed: errors.length, rateLimited: true,
+      elapsed: Date.now() - task.startedAt,
+    });
+  };
+  const rateGuard = utils.createRateLimitGuard({
+    shouldStop: stopReason,
+    onRateLimited: () => reportRateLimited(currentIndex),
+  });
   const writer = createCancelWriter(domain);
   const done = (status, error = "") => {
     // 终态一次裸广播（已删部分如实上报，failed 路径不回滚）；仅 deletedIds>0 才发
@@ -863,10 +1135,35 @@ async function runCancelTask({ mode, awemeIds, kind, domain, sendResponse, taskI
   };
   try {
     for (let i = 0; i < total && !isCancelled(); i++) {
+      currentIndex = i;
       // 队列接入点 2：暂停请求在此让出（挂起前冲刷待删块，与扫描族 checkpoint 落库同口径）
       await taskRegistry.checkpoint(requestId, { onSuspend: () => writer.flush() });
       if (isCancelled()) break;
-      const result = await cancelOne(awemeIds[i], isCancelled);
+      let result;
+      const req = taskRegistry.beginRequest(requestId);
+      try {
+        result = await rateGuard.run(() => cancelOne(awemeIds[i], req.signal, stopReason));
+      } catch (e) {
+        const msg = String(e?.message || e);
+        if (msg === "PAUSED") {
+          i -= 1; // 本条未发出：恢复后重试同一条
+          continue;
+        }
+        if (msg === "CANCELLED") break;
+        if (msg === "RATE_LIMITED") {
+          aborted = msg;
+          break;
+        }
+        throw e;
+      } finally {
+        req.release();
+      }
+      // 独立模式在途请求被暂停中断时会以「响应」形式回 PAUSED（无抛错通道）
+      if (result && result.error === "PAUSED") {
+        i -= 1;
+        continue;
+      }
+      batcher.add(1);
       // 分块确认删：远端成功 id 进缓冲满块即删（在途条目取消时同样结算）
       if (result.ok) {
         await writer.push(awemeIds[i]);
@@ -877,14 +1174,21 @@ async function runCancelTask({ mode, awemeIds, kind, domain, sendResponse, taskI
       }
       if (isCancelled()) break;
       if (i < total - 1) {
-        await new Promise((r) =>
-          setTimeout(r, runtimeConfig.randomDelay(kind === "cancelCollections" ? "cancelCollection" : "cancelFavorites")),
-        );
+        const hasMore = i < total - 1;
+        const rested = await batcher.rest({ shouldStop: stopReason, hasMore });
+        if (!rested) {
+          const stopped = await utils.sleepWithKeepalive(
+            runtimeConfig.randomDelay(kind === "cancelCollections" ? "cancelCollection" : "cancelFavorites"),
+            { shouldStop: stopReason },
+          );
+          if (stopped) continue; // 本条已处理，暂停后从下一条继续
+        }
       }
     }
     // 终态冲刷余块（取消/异常同样保留已删部分），广播在 done() 内统一收口
     await writer.flush();
-    return done(isCancelled() ? "cancelled" : "done");
+    const status = isCancelled() ? "cancelled" : aborted ? "failed" : "done";
+    return done(status, aborted);
   } catch (err) {
     // 异常路径同样冲刷已删部分（真实删除无假结论，不回滚），残差与取消同口径
     await writer.flush().catch(() => {});
@@ -895,7 +1199,6 @@ async function runCancelTask({ mode, awemeIds, kind, domain, sendResponse, taskI
 export {
   scanTasks,
   createScanWriter,
-  createCancelWriter,
   runSyncWorks,
   runCancelTask,
   startScanTask,

@@ -5,6 +5,7 @@
 
 import { CONFIG, DOMAIN_CONFIG } from "../core.js";
 import { storage } from "./storage.js";
+import { reviewSeen } from "./review-seen.js";
 import { REVIEW_MAX_COUNT } from "../../shared/limits.js";
 import { SOURCE_DOMAINS, isAuthorDomain } from "../../shared/domains.js";
 
@@ -75,16 +76,30 @@ class ReviewHandlers {
     sendResponse({ ok: true, reviewItems: items, sourceDomain, kind, total: items.length });
   }
 
-  // 生成新批次：清空旧引用后整批替换（保留回顾分组）。
+  // 生成新批次：mode="replace" 清空旧引用后整批替换（保留回顾分组）；
+  // mode="append" 保留已有引用、只追加新引用（受 500 条上限约束，容量不足截断）。
   // 只存引用，不复制记录；groupId 缺省/“all” 落默认「未分组」，便于在回顾域分组中继续管理
-  async saveBatch(sourceDomain, sourceIds, groupId, sendResponse) {
+  async saveBatch(sourceDomain, sourceIds, groupId, sendResponse, mode = "replace") {
     if (!SOURCE_DOMAINS.includes(sourceDomain)) {
       sendResponse({ error: "BAD_DOMAIN" });
       return;
     }
-    const ids = (Array.isArray(sourceIds) ? sourceIds : [])
-      .map((id) => String(id))
-      .slice(0, MAX_BATCH);
+    const append = mode === "append";
+    const existing = append ? Object.values(await storage.getAll(REVIEW_STORE)) : [];
+    // 批次只能属于单一来源域：混合作品/作者会让回顾域的 kind 与卡片视图错配
+    if (append && existing.some((ref) => ref.sourceDomain !== sourceDomain)) {
+      sendResponse({ error: "SOURCE_DOMAIN_MISMATCH" });
+      return;
+    }
+    const capacity = Math.max(0, MAX_BATCH - existing.length);
+    const existingIds = new Set(existing.map((ref) => String(ref.sourceId)));
+    const ids = [];
+    for (const raw of Array.isArray(sourceIds) ? sourceIds : []) {
+      if (ids.length >= capacity) break;
+      const id = String(raw);
+      if (append && existingIds.has(id)) continue;
+      ids.push(id);
+    }
     const batchId = crypto.randomUUID();
     const now = Date.now();
     const targetGroupId = groupId && groupId !== "all" ? groupId : CONFIG.GROUPS.DEFAULT_ID;
@@ -96,9 +111,18 @@ class ReviewHandlers {
       groupId: targetGroupId,
       addedAt: now - i,
     }));
-    await storage.clear(REVIEW_STORE);
+    if (!append) await storage.clear(REVIEW_STORE);
     if (refs.length > 0) await storage.putBatch(REVIEW_STORE, refs);
-    sendResponse({ ok: true, batchId, count: refs.length });
+    // 方案 A：已展示过的主键写入去重窗口（只记主键、不入 review 表）；窗口按空间共享
+    if (ids.length > 0) {
+      await reviewSeen.add(
+        isAuthorDomain(sourceDomain) ? "authors" : "works",
+        ids,
+        CONFIG.REVIEW_DEDUP.SEEN_MAX,
+      );
+    }
+    // count 为落库后的批次总条数，added 为本次实际新增（append 可能因满载/去重少于请求）
+    sendResponse({ ok: true, batchId, count: existing.length + refs.length, added: refs.length });
   }
 
   // 批量移除：只删回顾引用，来源域记录保留

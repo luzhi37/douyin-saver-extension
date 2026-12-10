@@ -1,278 +1,200 @@
 // ---------- Status ----------
-// 状态弹窗：Cookie 配置 / 浏览器特征 / Tab 模式捕获状态（只读，无保存逻辑）
-import { dom, state, services } from '../core.js';
-import { dialog } from './dialog.js';
+// 状态/快照页：Tab 模式捕获状态。2026-12-01 并入设置弹窗，本类不再拥有独立弹窗：
+// render(root) 由 Settings.openPanel 调用，写入设置模板内的状态容器（容器 ID 与原状态弹窗模板一致）。
+// 浏览器特征 / Cookie 的只读键值表已移除——「独立模式」页的凭据缓存行展开即显示全文。
+import { services } from '../core.js';
 
-// 状态面板六组签名捕获行同构（label + Status 值 + 可展开复制 Value + Hint）：模板只留
-// 容器、此处按表生成——id 命名规则与旧静态标记逐字一致（水合/截断/复制语义零改动）
-const SIG_ROWS = [
-  ["Detail", "详情捕获"],
-  ["Following", "关注捕获"],
-  ["Profile", "资料捕获"],
-  ["Post", "作品捕获"],
-  ["Favorite", "点赞捕获"],
-  ["Collection", "收藏捕获"],
+// Tab 模式九项（名称 + 提示/描述 + 状态）：设置模板只留容器，此处按表生成。
+// 密钥/六类签名为可展开行（面板只放已捕获的值，行首指示三角与凭据缓存一致），
+// Fetch/XHR Hook 为静态行（无三角、不可展开，隐藏三角占位保持标签对齐）。
+// statusId / valueId 沿用原状态弹窗 ID；key 对应 signatures / hooks 载荷键。
+const STATUS_ITEMS = [
+  { kind: "key", label: "密钥", statusId: "secKeyStatus", valueId: "secKeyValue" },
+  { kind: "sig", key: "detail", label: "详情捕获", statusId: "secSigDetailStatus", valueId: "secSigDetailValue", guidance: "请在抖音页面播放任意作品（触发详情请求）" },
+  { kind: "sig", key: "following", label: "关注捕获", statusId: "secSigFollowingStatus", valueId: "secSigFollowingValue", guidance: "请在抖音页面访问关注列表" },
+  { kind: "sig", key: "profile", label: "资料捕获", statusId: "secSigProfileStatus", valueId: "secSigProfileValue", guidance: "请在抖音页面访问任意作者主页（触发资料请求）" },
+  { kind: "sig", key: "post", label: "作品捕获", statusId: "secSigPostStatus", valueId: "secSigPostValue", guidance: "请在抖音页面访问任意作者主页（触发作品请求）" },
+  { kind: "sig", key: "favorite", label: "点赞捕获", statusId: "secSigFavoriteStatus", valueId: "secSigFavoriteValue", guidance: "请在抖音页面访问喜欢列表" },
+  { kind: "sig", key: "collection", label: "收藏捕获", statusId: "secSigCollectionStatus", valueId: "secSigCollectionValue", guidance: "请在抖音页面访问收藏列表" },
+  { kind: "hook", key: "fetch", label: "Fetch Hook", statusId: "secHookFetch", hint: "已 hook window.fetch，用于捕获接口响应与签名。" },
+  { kind: "hook", key: "xhr", label: "XHR Hook", statusId: "secHookXhr", hint: "已 hook XMLHttpRequest，用于捕获接口响应与签名。" },
 ];
 
-function buildStatusSigRows() {
-  const root = document.getElementById("statusSigRows");
-  if (!root || root.childElementCount > 0) return;
-  root.innerHTML = SIG_ROWS.map(
-    ([key, label]) => `
-      <div class="sec-item"><span class="sec-label">${label}</span><span class="sec-value" id="secSig${key}Status"></span></div>
-      <div class="sec-item sec-clickable" id="secSig${key}">
-        <span class="sec-value sec-truncate" id="secSig${key}Value"></span>
-        <span class="sec-expand-hint hidden">[展开]</span>
-        <button class="sec-copy-btn hidden" data-copy="secSig${key}Value">复制</button>
-      </div>
-      <div class="sec-hint hidden" id="secSig${key}Hint"></div>`,
-  ).join("");
+function buildStatusItems() {
+  // 占位容器在 <template> content（惰性文档片段）内，document.getElementById 不可达，须经 content 查找
+  const container = document
+    .getElementById("settingsDialogTemplate")
+    ?.content?.getElementById("statusItems");
+  if (!container || container.childElementCount > 0) return;
+  for (const item of STATUS_ITEMS) {
+    // Hook 无可展开内容：走静态行模板（无箭头、无面板）
+    const tmplId = item.kind === "hook" ? "statusHookTemplate" : "statusItemTemplate";
+    const node = document.getElementById(tmplId).content.firstElementChild.cloneNode(true);
+    node.querySelector(".status-label").textContent = item.label;
+    node.querySelector(".status-state").id = item.statusId;
+    const head = node.querySelector(".status-head");
+    const panel = node.querySelector(".status-panel");
+    if (head && panel) {
+      const panelId = "statusPanel-" + item.statusId;
+      head.setAttribute("aria-controls", panelId);
+      panel.id = panelId;
+    }
+    if (item.valueId) node.querySelector(".status-detail-val").id = item.valueId;
+    container.appendChild(node);
+  }
 }
 
 class Status {
   #dialogBody = null;
+  // 监听绑定判据：同一面板 clone（root）只绑一次，重开面板（新 clone）才重绑
+  #boundRoot = null;
 
-  #$(id) {
-    return this.#dialogBody.querySelector("#" + id);
+  // 写入设置弹窗的状态容器（root = 设置面板 dialogBody）：绑定展开交互后拉取渲染；
+  // 只读无保存逻辑，preventDialogClose 由调用方（Settings.openPanel）统一持有，此处不再自持。
+  // 绑定按 root 幂等：面板重开是新 clone（root 变化才重绑），同面板内 refresh() 重查只走
+  // 「拉数据 + 填充」，不叠加监听（委托若重复绑定会一次点击触发多次）
+  async render(root) {
+    if (this.#boundRoot !== root) {
+      this.#dialogBody = root;
+      this.#bindStatus();
+      this.#boundRoot = root;
+    }
+    await this.#refresh();
   }
 
-  // 键值表构建（Cookie 对 / 浏览器特征共用）
-  #buildKeyValueTable(entries) {
-    const table = document.createElement("table");
-    table.className = "cookie-table";
-    const colgroup = document.createElement("colgroup");
-    const colKey = document.createElement("col");
-    colKey.className = "cookie-key-col";
-    const colVal = document.createElement("col");
-    colgroup.appendChild(colKey);
-    colgroup.appendChild(colVal);
-    table.appendChild(colgroup);
-    const tbody = document.createElement("tbody");
-    for (const [k, v] of entries) {
-      const tr = document.createElement("tr");
-      const tdKey = document.createElement("td");
-      tdKey.className = "cookie-key";
-      tdKey.textContent = k;
-      const tdVal = document.createElement("td");
-      const code = document.createElement("code");
-      code.className = "cookie-val";
-      code.textContent = v;
-      tdVal.appendChild(code);
-      tr.appendChild(tdKey);
-      tr.appendChild(tdVal);
-      tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    return table;
-  }
-
-  async openDialog() {
-    const tmpl = document.getElementById("statusDialogTemplate");
-    const body = tmpl.content.cloneNode(true);
-    dialog.showDialog("状态", body);
-    this.#dialogBody = dom.dialogBody;
-    this.#bindStatus();
-    state.preventDialogClose = true;
-    try {
-      await this.#refresh();
-    } finally {
-      state.preventDialogClose = false;
-    }
+  // 同面板内重查最新状态（Settings.#switchView 进入快照视图时调用）：不重绑监听
+  async refresh() {
+    if (this.#dialogBody) await this.render(this.#dialogBody);
   }
 
   #statusTimeStr(updatedAt) {
     return updatedAt ? new Date(updatedAt).toLocaleTimeString("zh-CN", { hour12: false }) : "";
   }
 
-  #toggleTruncated(el, hint) {
+  #statusItem(root, statusId) {
+    return root.querySelector("#" + statusId)?.closest(".status-item") || null;
+  }
+
+  #setState(el, text, ok) {
+    el.textContent = text;
+    el.className = "status-state " + (ok ? "status-ok" : "status-err");
+  }
+
+  // 提示/描述始终在头部：空串即隐藏，避免空 flex 项占位
+  #setHint(el, text) {
     if (!el) return;
-    const expanded = el.classList.toggle("sec-expanded");
-    el.classList.toggle("sec-truncate", !expanded);
-    if (hint) hint.textContent = expanded ? "[收起]" : "[展开]";
+    el.textContent = text || "";
+    el.hidden = !text;
   }
 
-  #toggleKeyExpand(root) {
-    const text = root.querySelector("#secKeyValueText");
-    const hint = root.querySelector("#secKeyValue .sec-expand-hint");
-    this.#toggleTruncated(text, hint);
-  }
-
-  #toggleSigExpand(root, rowId) {
-    const row = root.querySelector("#" + rowId);
-    if (!row) return;
-    const text = row.querySelector(".sec-truncate, .sec-expanded");
-    const hint = row.querySelector(".sec-expand-hint");
-    if (!text || hint.classList.contains("hidden")) return;
-    this.#toggleTruncated(text, hint);
+  // 单开手风琴：打开一项时收起同卡其它项（与任务调度一致）
+  #toggleStatusItem(head) {
+    const item = head.closest(".status-item");
+    const panel = item.querySelector(".status-panel");
+    const willOpen = head.getAttribute("aria-expanded") !== "true";
+    for (const other of item.parentElement.querySelectorAll('.status-head[aria-expanded="true"]')) {
+      if (other === head) continue;
+      other.setAttribute("aria-expanded", "false");
+      other.closest(".status-item").querySelector(".status-panel").hidden = true;
+    }
+    head.setAttribute("aria-expanded", String(willOpen));
+    panel.hidden = !willOpen;
   }
 
   #renderStatusKey(root, key, updatedAt) {
-    const statusEl = root.querySelector("#secKeyStatus");
-    const valueEl = root.querySelector("#secKeyValueText");
-    const expandHint = root.querySelector("#secKeyValue .sec-expand-hint");
-    const hintEl = root.querySelector("#secKeyHint");
-    const copyBtn = root.querySelector("#secKeyValue .sec-copy-btn");
+    const item = this.#statusItem(root, "secKeyStatus");
+    if (!item) return;
+    const state = item.querySelector("#secKeyStatus");
+    const detail = item.querySelector(".status-detail");
+    const value = item.querySelector("#secKeyValue");
+    const hint = item.querySelector(".status-hint");
     if (key) {
       const t = this.#statusTimeStr(updatedAt);
-      statusEl.textContent = t ? `✅ 可用 · ${t}` : "✅ 可用";
-      statusEl.className = "sec-value sec-ok";
-      valueEl.textContent = key;
-      valueEl.classList.add("sec-truncate");
-      valueEl.classList.remove("sec-expanded");
-      expandHint.classList.remove("hidden");
-      expandHint.textContent = "[展开]";
-      copyBtn.classList.remove("hidden");
-      hintEl.classList.add("hidden");
+      this.#setState(state, t ? `✅ 可用 · ${t}` : "✅ 可用", true);
+      value.textContent = key;
+      detail.hidden = false;
+      this.#setHint(hint, "");
     } else {
-      statusEl.textContent = "❌ 不可用";
-      statusEl.className = "sec-value sec-err";
-      valueEl.textContent = "—";
-      valueEl.classList.add("sec-truncate");
-      valueEl.classList.remove("sec-expanded");
-      expandHint.classList.add("hidden");
-      copyBtn.classList.add("hidden");
-      hintEl.classList.remove("hidden");
-      hintEl.textContent = "请确保抖音页面已打开且您已登录 → 刷新抖音页面（按 F5） → 等待页面加载完成（约 3-5 秒） → 返回此处点击刷新按钮";
+      this.#setState(state, "❌ 不可用", false);
+      value.textContent = "";
+      detail.hidden = true;
+      this.#setHint(hint, "请确保抖音页面已打开且您已登录 → 刷新抖音页面（按 F5） → 等待页面加载完成（约 3-5 秒） → 切走再切回本页查看最新状态");
     }
   }
 
-  #renderStatusSig(root, sig, rowId, valueId, guidance) {
-    const valueEl = root.querySelector("#" + valueId);
-    const statusEl = root.querySelector("#" + valueId.replace(/Value$/, "Status"));
-    const expandHint = root.querySelector("#" + rowId + " .sec-expand-hint");
-    const hintEl = root.querySelector("#" + valueId.replace(/Value$/, "Hint"));
-    const copyBtn = root.querySelector("#" + rowId + " .sec-copy-btn");
+  #renderStatusSig(root, sig, def) {
+    const item = this.#statusItem(root, def.statusId);
+    if (!item) return;
+    const state = item.querySelector("#" + def.statusId);
+    const detail = item.querySelector(".status-detail");
+    const value = item.querySelector("#" + def.valueId);
+    const hint = item.querySelector(".status-hint");
     // captured 与 value 分离：捕获可能仅含 SDK 签名键（展示值已剥离），此时仍算已捕获
     const captured = Boolean(sig && sig.captured);
     const v = sig?.value || "";
     const t = sig?.updatedAt || 0;
     if (captured) {
       const ts = this.#statusTimeStr(t);
-      statusEl.textContent = `✅ 已捕获${ts ? " · " + ts : ""}${sig?.webSign ? " · webSign" : ""}`;
-      statusEl.className = "sec-value sec-ok";
-      valueEl.textContent = v || "（仅含签名键，已由页面包装器代签）";
-      valueEl.className = "sec-value sec-truncate";
-      valueEl.classList.remove("sec-expanded");
-      expandHint.classList.remove("hidden");
-      expandHint.textContent = "[展开]";
-      copyBtn.classList.toggle("hidden", !v);
-      hintEl.classList.add("hidden");
+      this.#setState(state, `✅ 已捕获${ts ? " · " + ts : ""}${sig?.webSign ? " · webSign" : ""}`, true);
+      value.textContent = v || "（仅含签名键，已由页面包装器代签）";
+      detail.hidden = false;
+      this.#setHint(hint, "");
     } else {
-      statusEl.textContent = "❌ 未捕获";
-      statusEl.className = "sec-value sec-err";
-      valueEl.textContent = "—";
-      valueEl.className = "sec-value sec-err";
-      valueEl.classList.remove("sec-expanded");
-      expandHint.classList.add("hidden");
-      copyBtn.classList.add("hidden");
-      hintEl.classList.remove("hidden");
-      hintEl.textContent = guidance;
+      this.#setState(state, "❌ 未捕获", false);
+      value.textContent = "";
+      detail.hidden = true;
+      this.#setHint(hint, def.guidance);
     }
   }
 
-  #renderStatusHooks(root, hooks) {
-    const fetchEl = root.querySelector("#secHookFetch");
-    const xhrEl = root.querySelector("#secHookXhr");
-    fetchEl.textContent = hooks.fetch ? "✅ 运行中" : "❌ 未运行";
-    fetchEl.className = "sec-value " + (hooks.fetch ? "sec-ok" : "sec-err");
-    xhrEl.textContent = hooks.xhr ? "✅ 运行中" : "❌ 未运行";
-    xhrEl.className = "sec-value " + (hooks.xhr ? "sec-ok" : "sec-err");
+  #renderStatusHook(root, def, running) {
+    const item = this.#statusItem(root, def.statusId);
+    if (!item) return;
+    this.#setState(item.querySelector("#" + def.statusId), running ? "✅ 运行中" : "❌ 未运行", running);
+    this.#setHint(item.querySelector(".status-hint"), def.hint);
+  }
+
+  #renderStatusFailure(root, errMsg) {
+    // NO_DOUYIN_TAB 是最常见失败：条目状态保持简短，补操作引导放面板内
+    const failText =
+      errMsg === "NO_DOUYIN_TAB" ? "❌ 未找到抖音标签页" : `❌ 查询失败：${errMsg}`;
+    for (const def of STATUS_ITEMS) {
+      const item = this.#statusItem(root, def.statusId);
+      if (!item) continue;
+      this.#setState(item.querySelector("#" + def.statusId), failText, false);
+      const detail = item.querySelector(".status-detail");
+      if (detail) detail.hidden = true;
+      // 失败态只保留头部状态；重试引导由视图脚注统一承担，不在逐项重复
+      this.#setHint(item.querySelector(".status-hint"), "");
+    }
   }
 
   #renderStatus(secRes) {
     const root = this.#dialogBody;
     if (!secRes || !secRes.ok || !secRes.status) {
-      const errMsg = secRes?.error || "QUERY_FAILED";
-      // NO_DOUYIN_TAB 是最常见失败：给出可操作的引导而非裸错误码
-      const failText =
-        errMsg === "NO_DOUYIN_TAB"
-          ? "❌ 未找到抖音标签页（打开抖音页面并等待加载完成后重试）"
-          : `❌ 查询失败：${errMsg}`;
-      const targets = [
-        "secKeyStatus",
-        "secSigDetailStatus",
-        "secSigFollowingStatus",
-        "secSigProfileStatus",
-        "secSigPostStatus",
-        "secSigFavoriteStatus",
-        "secSigCollectionStatus",
-        "secHookFetch",
-        "secHookXhr",
-      ];
-      for (const id of targets) {
-        const el = root.querySelector("#" + id);
-        el.textContent = failText;
-        el.className = "sec-value sec-err";
-      }
+      this.#renderStatusFailure(root, secRes?.error || "QUERY_FAILED");
       return;
     }
     const s = secRes.status;
-    this.#renderStatusKey(root, s.key, s.keyUpdatedAt);
-    this.#renderStatusSig(root, s.signatures?.detail, "secSigDetail", "secSigDetailValue", "请在抖音页面播放任意作品（触发详情请求），等待加载后返回刷新状态");
-    this.#renderStatusSig(root, s.signatures?.following, "secSigFollowing", "secSigFollowingValue", "请在抖音页面访问关注列表，等待列表加载后返回刷新状态");
-    this.#renderStatusSig(root, s.signatures?.profile, "secSigProfile", "secSigProfileValue", "请在抖音页面访问任意作者主页，等待资料加载后返回刷新状态");
-    this.#renderStatusSig(root, s.signatures?.post, "secSigPost", "secSigPostValue", "请在抖音页面访问任意作者主页，等待作品加载后返回刷新状态");
-    this.#renderStatusSig(root, s.signatures?.favorite, "secSigFavorite", "secSigFavoriteValue", "请在抖音页面访问喜欢列表，等待列表加载后返回刷新状态");
-    this.#renderStatusSig(root, s.signatures?.collection, "secSigCollection", "secSigCollectionValue", "请在抖音页面访问收藏列表，等待列表加载后返回刷新状态");
-    this.#renderStatusHooks(root, s.hooks);
+    for (const def of STATUS_ITEMS) {
+      if (def.kind === "key") this.#renderStatusKey(root, s.key, s.keyUpdatedAt);
+      else if (def.kind === "sig") this.#renderStatusSig(root, s.signatures?.[def.key], def);
+      else this.#renderStatusHook(root, def, s.hooks?.[def.key]);
+    }
   }
 
   async #refresh() {
-    const [ci, bf] = await Promise.all([
-      services.bgMsg({ type: "GET_COOKIE_INFO" }),
-      services.bgMsg({ type: "GET_BROWSER_FEATURES" }),
-    ]);
-    const secRes = await services.bgMsg({ type: "GET_SECURITY_STATUS" }).catch((err) => ({ ok: false, error: String(err && err.message || err) }));
-    const cookieList = this.#$("statusCookieList");
-    cookieList.innerHTML = "";
-    const pairs = ci?.pairs || [];
-    if (pairs.length > 0) {
-      cookieList.appendChild(this.#buildKeyValueTable(pairs.map((p) => [p.key, p.value || ""])));
-    } else {
-      const hint = document.createElement("p");
-      hint.className = "settings-hint";
-      hint.textContent = "未捕获到 Cookie，请打开抖音页面";
-      cookieList.appendChild(hint);
-    }
-    const features = bf?.features;
-    const list = this.#$("statusBFList");
-    list.innerHTML = "";
-    if (features) {
-      const entries = Object.entries(features).filter(([k]) => k !== "securityKey");
-      if (entries.length > 0) {
-        list.appendChild(this.#buildKeyValueTable(entries.map(([k, v]) => [k, String(v)])));
-      } else {
-        list.innerHTML = '<span class="settings-hint">未捕获，将使用默认值。打开抖音页面后可自动捕获。</span>';
-      }
-    } else {
-      list.innerHTML = '<span class="settings-hint">未捕获，将使用默认值。打开抖音页面后可自动捕获。</span>';
-    }
+    const secRes = await services
+      .bgMsg({ type: "GET_SECURITY_STATUS" })
+      .catch((err) => ({ ok: false, error: String((err && err.message) || err) }));
     this.#renderStatus(secRes);
   }
 
   #bindStatus() {
     const root = this.#dialogBody;
-    root.querySelectorAll(".sec-expand-hint").forEach((hint) => {
-      hint.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const row = hint.closest(".sec-clickable");
-        if (!row) return;
-        if (row.id === "secKeyValue") this.#toggleKeyExpand(root);
-        else this.#toggleSigExpand(root, row.id);
-      });
-    });
-    root.querySelectorAll(".sec-copy-btn").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const targetId = btn.dataset.copy;
-        if (!targetId) return;
-        const el = root.querySelector("#" + targetId);
-        const text = el?.textContent || "";
-        if (!text || text === "\u2014") return;
-        navigator.clipboard.writeText(text).then(
-          () => dialog.showToast("\u5df2\u590d\u5236", "success")
-        );
-      });
+    root.addEventListener("click", (e) => {
+      const head = e.target.closest(".status-head");
+      if (head) this.#toggleStatusItem(head);
     });
   }
 }
@@ -280,6 +202,6 @@ class Status {
 export const status = new Status();
 
 // ---------- 模板占位填充 ----------
-// 模块载入即填充（options.html 脚本在 DOM 解析后执行）；面板 openDialog 时惰性 clone
-// 模板，生成时机只需早于首次打开
-buildStatusSigRows();
+// 模块载入即填充设置模板内的状态容器占位（模板元素本身在文档中、content 片段可查）；
+// openPanel 时惰性 clone，生成时机只需早于首次打开设置面板
+buildStatusItems();

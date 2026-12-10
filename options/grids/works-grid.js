@@ -1,28 +1,38 @@
 // ---------- WorksGrid（作品/点赞/收藏三域共用） ----------
 import { config, dom, state, utils } from '../core.js';
 import { VirtualGrid, noteProgrammaticScroll } from './virtual-grid.js';
-import { createProbeQueue } from './probe-queue.js';
-import { search } from '../components/search-bar.js';
+import { gridRegistry } from './grid-registry.js';
+import { createProbeQueue, applyProbeLimits } from './probe-queue.js';
+import { worksViewModel } from '../data/works-view-model.js';
 import { batch } from '../data/batch.js';
 import { detail } from '../components/detail.js';
 import { sidebar } from '../components/sidebar.js';
 
-// 作品卡尺寸 CSS 变量单一出处：VirtualGrid 布局测量与滚动兜底估算共用（曾双写，改名即断）
-const WORKS_CARD_SIZE_VAR = "--dy-card-size";
-
 // 封面提交/失败语义（works 三域共用）：失败原样重试一次（dataset.retry 挂可见节点，
-// 随重填换新节点自然复位；熔断冷却中不重试），仍失败停留透明占位态
+// 随重填换新节点自然复位；熔断冷却中不重试），仍失败停留透明占位态。
+// dataset.coverUrl 记远端地址：同 URL 不重复入队（重入会推进 coverGen 把在途探针作废重启）。
 function commitWorkCover(img, url, gen) {
   if (!img.isConnected || img.dataset.coverGen !== gen) return;
   detail.markMediaOk();
+  delete img.dataset.coverPending;
+  img.dataset.coverUrl = url;
   img.style.backgroundImage = utils.cssUrl(url);
   img.classList.remove("media-loading");
 }
 
 function failWorkCover(img, url, gen) {
   if (!img.isConnected || img.dataset.coverGen !== gen) return;
-  detail.markMediaFail();
-  if (img.dataset.retry || detail.mediaRetryBlocked()) return;
+  // 每个封面 URL 的首次失败计一次全局失败；原样重试失败不重复计入。
+  // 否则一张过期封面会被算成 2 次，几张失效作品即可打满全局熔断窗口。
+  if (img.dataset.coverFailGen !== gen) {
+    img.dataset.coverFailGen = gen;
+    if (!detail.mediaRetryBlocked()) detail.markMediaFail();
+  }
+  if (img.dataset.retry || detail.mediaRetryBlocked()) {
+    // 终止态清"在途"标记：同卡后续广播更新仍可再试，不停留在等不来的状态
+    delete img.dataset.coverPending;
+    return;
+  }
   img.dataset.retry = "1";
   const retryProbe = new Image();
   retryProbe.onload = () => commitWorkCover(img, url, gen);
@@ -36,9 +46,19 @@ function failWorkCover(img, url, gen) {
 class WorksGrid extends VirtualGrid {
   #sliderRaf = 0;
   #workCardTmpl = document.getElementById("workCardTemplate");
-  // 封面探针分帧队列（probe-queue 共用壳）：代际防乱序回填
+  // 屏内封面判定集（IntersectionObserver 维护，root=主网格）：探针队列的可见优先据此判位，
+  // 不再逐项 rect 读（rect 与填充/提交交替会反复强制同步布局，实测滚动期占主线程 20%）
+  #onScreen = utils.createOnScreenSet(dom.mainGrid);
+  // 封面探针分帧队列（probe-queue 共用壳）：代际防乱序回填；屏内卡可见优先，
+  // 预取带受 PROBE_PREFETCH_INFLIGHT 限流（见 docs/07-options-ui.md 媒体）
   #probeQueue = createProbeQueue({
     budget: config.GRID_IMG_PER_FRAME,
+    isVisible: (t) => this.#onScreen.has(t.img),
+    prefetchCap: config.PROBE_PREFETCH_INFLIGHT,
+    maxQueue: config.PROBE_MAX_QUEUE,
+    // 出队预检：卡已卸载（整窗重挂/头部回收）或代际已作废的任务直接丢弃——派发它只会
+    // 白下载一张不会显示的图，还会在预取名额与连接上挤占真正在视口内的封面
+    dequeueCheck: (t) => t.img.isConnected && t.img.dataset.coverGen === t.gen,
     alive: (t) => t.img.isConnected && t.img.dataset.coverGen === t.gen,
     commit: (t) => commitWorkCover(t.img, t.url, t.gen),
     fail: (t) => failWorkCover(t.img, t.url, t.gen),
@@ -55,15 +75,18 @@ class WorksGrid extends VirtualGrid {
       itemKey: "awemeId",
       emptyMsg,
       emptyHint,
-      cardSizeVar: WORKS_CARD_SIZE_VAR,
-      sizeBandMin: config.WORK_CARD_SIZE_BAND_MIN,
-      sizeBandMax: config.WORK_CARD_SIZE_BAND_MAX,
     });
     // 空态文案按实例区分（作品/点赞/收藏域文案不同），默认文案由基类单份持有（emptyText）
     this.#bindMediaEvents();
   }
 
-  // 行高解析钩子（.work-card 的 height calc 同式：卡宽 × 4/3 + 信息块 30 + 行距 11）：
+  // 性能「媒体探针」设置保存后热更新当前队列配额，不必重建探针队列
+  refreshProbeLimits() {
+    applyProbeLimits(this.#probeQueue);
+  }
+
+  // 行高解析钩子（.work-card 的 height calc 同式：卡宽 × 4/3 + 信息块 CARD_HEIGHT_OFFSET +
+  // 行距 CARD_GAP，后者可由外观「网格卡片 → 卡片间隙」改，故必须实时读 config）：
   // 改宽当帧头部占位按解析式落笔，免一次实测重排；返回 0 表示未落笔（走实测缓存）
   rowHeightFor(cardW) {
     return cardW > 0 ? (cardW * 4) / 3 + config.CARD_HEIGHT_OFFSET + config.CARD_GAP : 0;
@@ -76,7 +99,7 @@ class WorksGrid extends VirtualGrid {
     // 余页按槽回填；筛选态（封闭视图）预铺降档至 GRID_PREMOUNT_CAP_FILTER——每次筛选
     // 切换都全量拆建，预铺数直接决定切换的 DOM 成本，余量滚近底部键控扩容补齐
     const stash = state.gridSlots;
-    const filtered = search.isFilterActive();
+    const filtered = worksViewModel.isFilterActive();
     const totalSlots =
       stash && !filtered && stash.domain === state.domain && stash.groupId === state.currentGroupId
         ? stash.total
@@ -108,12 +131,9 @@ class WorksGrid extends VirtualGrid {
     const controls = card.querySelector(".work-video-controls");
     let checkbox = card.querySelector(".work-checkbox");
     if (!checkbox) {
-      // 骨架模板不含勾选框：避免批量模式一次性对上千个骨架做样式重排/重绘，仅在卡片填充时创建
-      checkbox = document.createElement("div");
-      checkbox.className = "work-checkbox";
-      checkbox.setAttribute("role", "checkbox");
-      checkbox.setAttribute("aria-checked", "false");
-      checkbox.setAttribute("aria-label", "选择作品");
+      // 骨架模板不含勾选框：避免批量模式一次性对上千个骨架做样式重排/重绘，仅在卡片填充时
+      // 从完整模板的 fresh 克隆补入（勾选图标为模板内静态 SVG），降级即移除（clearCard）
+      checkbox = fresh.querySelector(".work-checkbox");
       card.querySelector(".work-media").after(checkbox);
     }
 
@@ -124,6 +144,8 @@ class WorksGrid extends VirtualGrid {
     }
 
     batch.updateCheckboxDOM(checkbox, state.selectedIds.has(work.awemeId));
+    // Shift 锚点高亮随填充恢复（降级/重挂后新填充的卡重新打标）
+    card.classList.toggle("range-anchor", batch.anchorId === work.awemeId);
 
     const videoSrc = utils.getVideoUrl(work);
     if (work.type === "video" && videoSrc) {
@@ -140,10 +162,10 @@ class WorksGrid extends VirtualGrid {
         controls: controls,
       };
       this.#videoStates.set(video, st);
-      // 全页静音偏好（state.mediaMuted）：新填充卡片继承当前标志（含按钮图标），
+      // 全页静音偏好（state.mediaMuted）：新填充卡片继承当前标志（含按钮状态类），
       // 保证经「播放」按钮直启而非悬停起播的路径音量口径一致
       video.muted = state.mediaMuted;
-      st.muteBtn.innerHTML = state.mediaMuted ? config.icons.mute : config.icons.unmute;
+      st.muteBtn.classList.toggle("muted", state.mediaMuted);
       this.#bindVideoMediaEvents(video, st);
     } else if (work.type === "note") {
       const imgUrl = utils.pickCardCover(work);
@@ -151,56 +173,51 @@ class WorksGrid extends VirtualGrid {
       if (imgUrl) this.#enqueueCover(thumb, imgUrl);
     }
 
-    this.#applyInfo(card, work);
+    this.#applyInfo(card, work, fresh);
   }
 
-  // 卡片作者为外链锚点：链作者主页（Ctrl/Cmd+点击新标签打开，普通点击打开侧边
-  // 作品栏，见 handleClick）；无 authorHomeUrl 时作者位整行不显示（置空，行高由
-  // .work-info 固定）。作品标题已不再入库，信息条只保留作者与发布日期
-  #applyInfo(card, work) {
+  // 卡片作者名是纯文本（2026-12-02：不再是外链锚点，避免右键出「打开链接」、也不做
+  // 独立交互对象）；底栏整体才是「打开该作者作品栏」的命中区（见 handleClick）。
+  // 无 authorHomeUrl 时作者位整行不显示（置空，行高由 .work-info 固定），
+  // 底栏也不可点（不打 work-has-author）。作品标题已不再入库，信息条只保留作者与发布日期
+  #applyInfo(card, work, fresh = null) {
+    // 底栏可点性跟随作者主页标识：无 authorHomeUrl 的卡底栏不给可点光标（点击也不响应）
+    card.classList.toggle("work-has-author", !!work.authorHomeUrl);
     // 发布日期与作者分支解耦：无 authorHomeUrl 的记录日期仍靠右显示
     const createTimeEl = card.querySelector(".work-create-time");
     if (createTimeEl) {
       createTimeEl.textContent = utils.formatPublishDate(work.createTime);
       createTimeEl.classList.toggle("hidden", !createTimeEl.textContent);
     }
-    this.#applyAuthorFlags(card, work);
+    this.#applyAuthorFlags(card, work, fresh);
     const author = card.querySelector(".work-author");
     if (!author) return;
-    if (work.authorHomeUrl) {
-      author.textContent = `@${work.nickname || "未知作者"}`;
-      author.href = work.authorHomeUrl;
-    } else {
-      author.textContent = "";
-      author.removeAttribute("href");
-    }
+    // 纯文本展示：无 href / 无外链语义，作者主页入口交给侧栏作者名与作者卡
+    author.textContent = work.authorHomeUrl ? `@${work.nickname || "未知作者"}` : "";
   }
 
-  // 作者域状态 chip（关注/候选）：按 uid 主键集判定（跨分组），命中才显示。节点随填充
-  // 懒创建、降级移除（同勾选框，骨架卡不多带节点）；chip 不可点击（pointer-events:none），
+  // 作者域状态 chip（关注/候选）：按 uid 主键集判定（跨分组），命中才显示。节点随完整
+  // 模板存在，骨架卡缺省由填充时的 fresh 克隆补入（bulk 更新路径 fresh 缺省、完整卡必有
+  // 节点自然命中）；降级即移除（clearCard）。chip 不可点击（pointer-events:none），
   // 不改变 .work-info 30px 高度数学（14px 行高嵌在 16px 作者行内）
-  #applyAuthorFlags(card, work) {
+  #applyAuthorFlags(card, work, fresh = null) {
     card.dataset.uid = String(work.uid || "");
     const row = card.querySelector(".work-author-row");
     if (!row) return;
     const date = row.querySelector(".work-create-time");
     let following = row.querySelector(".work-author-flag-following");
-    if (!following) {
-      following = document.createElement("span");
-      following.className = "work-author-flag work-author-flag-following hidden";
-      following.textContent = "关注";
+    if (!following && fresh) {
+      following = fresh.querySelector(".work-author-flag-following");
       row.insertBefore(following, date);
     }
     let candidate = row.querySelector(".work-author-flag-candidate");
-    if (!candidate) {
-      candidate = document.createElement("span");
-      candidate.className = "work-author-flag work-author-flag-candidate hidden";
-      candidate.textContent = "候选";
+    if (!candidate && fresh) {
+      candidate = fresh.querySelector(".work-author-flag-candidate");
       row.insertBefore(candidate, date);
     }
     const uid = card.dataset.uid;
-    following.classList.toggle("hidden", !uid || !state.followedUids.has(uid));
-    candidate.classList.toggle("hidden", !uid || !state.candidateUids.has(uid));
+    following?.classList.toggle("hidden", !uid || !state.followedUids.has(uid));
+    candidate?.classList.toggle("hidden", !uid || !state.candidateUids.has(uid));
   }
 
   // 作者域主键集刷新后的挂载卡原地 patch（O(挂载卡)）：只 toggle chip 显隐，不整刷
@@ -224,13 +241,13 @@ class WorksGrid extends VirtualGrid {
   }
 
   // 全页静音偏好在卡片侧的施加（网格切换与详情切换共用）：遍历当前容器全部已渲染视频卡，
-  // 同步 video.muted 与按钮图标。按钮经 DOM 定位而非本实例 #videoStates——详情层切换静音
-  // 时当前域卡片可能由另一个 WorksGrid 实例填充，WeakMap 查不到
+  // 同步 video.muted 与按钮状态类（图标显隐由 CSS 翻转）。按钮经 DOM 定位而非本实例
+  // #videoStates——详情层切换静音时当前域卡片可能由另一个 WorksGrid 实例填充，WeakMap 查不到
   syncMediaMute() {
     for (const video of dom.mainContainer.querySelectorAll(".work-video-player")) {
       video.muted = state.mediaMuted;
       const muteBtn = video.closest(".work-card")?.querySelector(".video-mute-btn");
-      if (muteBtn) muteBtn.innerHTML = state.mediaMuted ? config.icons.mute : config.icons.unmute;
+      if (muteBtn) muteBtn.classList.toggle("muted", state.mediaMuted);
     }
     // 侧栏悬停预览同属全页静音偏好（侧栏无静音按钮，起播时施加、此处同步在播预览）
     sidebar.syncMediaMute();
@@ -240,9 +257,18 @@ class WorksGrid extends VirtualGrid {
   // 元素脱 DOM 后 pointerout 等边界事件永不触发、浏览器也不会自动暂停，
   // 游离的播放中 video 会"画面消失但音频继续"
   #stopPreview(video) {
-    const st = this.#videoStates.get(video);
-    if (!st) return;
     const card = video.closest(".work-card");
+    const st = this.#videoStates.get(video);
+    if (!st) {
+      // st 丢失（卡片重建/降级后旧 video）时也要停播并清当前卡标记：
+      // 否则 #currentMediaCard 残留会让同一张卡后续 pointerover 因 === card 早退。
+      clearTimeout(video._retryTimer);
+      clearTimeout(video._hoverTimeout);
+      delete video.dataset.hovered;
+      video.pause();
+      if (card && this.#currentMediaCard === card) this.#currentMediaCard = null;
+      return;
+    }
     clearTimeout(st.hoverTimer);
     clearTimeout(video._retryTimer);
     clearTimeout(video._hoverTimeout);
@@ -288,10 +314,7 @@ class WorksGrid extends VirtualGrid {
     if (previewVideo) this.#stopPreview(previewVideo);
     card.querySelector(".work-media")?.replaceChildren();
     const author = card.querySelector(".work-author");
-    if (author) {
-      author.textContent = "";
-      author.removeAttribute("href");
-    }
+    if (author) author.textContent = "";
     const createTimeEl = card.querySelector(".work-create-time");
     if (createTimeEl) {
       createTimeEl.textContent = "";
@@ -302,6 +325,7 @@ class WorksGrid extends VirtualGrid {
     // 作者域 chip 与勾选框同款：降级即移除（回填时重建），骨架无作者语义
     for (const flag of card.querySelectorAll(".work-author-flag")) flag.remove();
     delete card.dataset.uid;
+    card.classList.remove("work-has-author");
     // 降级即移除勾选框（骨架无勾选语义，回填时重建）：勾选框若常驻累积，批量模式的
     // 全量勾选框遍历（全选/清除/进出模式）会随浏览量无界增长至秒级卡顿
     card.querySelector(".work-checkbox")?.remove();
@@ -338,24 +362,10 @@ class WorksGrid extends VirtualGrid {
   }
 
   handleClick(event, work, el) {
-    // 作者名是外链（作者主页）：Ctrl/Cmd+点击走浏览器默认行为在新标签打开，不进入
-    // 侧栏/详情/勾选（两模式一致）；无修饰键时普通点击打开侧边作品栏——批量模式同样
-    // 生效，链接点击不参与选中（选中命中区仅为 .work-media 内容区）
+    // 底栏（信息条）整体是「打开该作品作者的作品栏」的命中区（2026-12-02）：普通点击
+    // 底栏任意位置都开侧栏；昵称是纯文本、不是外链（无右键打开链接）；Ctrl/Cmd+点击
+    // 卡片（含底栏）仍走作品页外链
     const ctrl = event.ctrlKey || event.metaKey;
-    const authorLink = event.target.closest(".work-author");
-    if (authorLink) {
-      if (ctrl) {
-        event.stopPropagation();
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      sidebar.openSidebar(
-        { uid: work.uid, nickname: work.nickname, profileUrl: work.authorHomeUrl },
-        el,
-      );
-      return;
-    }
     if (event.target.closest(".work-checkbox")) {
       event.stopPropagation();
       batch.toggleBatchSelect(
@@ -383,9 +393,30 @@ class WorksGrid extends VirtualGrid {
       event.stopPropagation();
       return;
     }
+    // Ctrl/Cmd + 点击卡片（勾选框与媒体控件已在上面各自收口，不参与跳转）：新标签打开
+    // 作品页，类型口径与详情访问链接/侧栏作品链接一致（note 图文 → /note/，其余 → /video/）。
+    // 批量模式下同样生效且不切换勾选；底栏内不再有例外区（昵称已是纯文本）
+    if (ctrl) {
+      event.stopPropagation();
+      const typePath = work.type === "note" ? "note" : "video";
+      window.open(`${config.URL_BASE}/${typePath}/${work.awemeId}`, "_blank");
+      return;
+    }
+    // 普通点击底栏（作者名/日期/空白皆同）：打开该作者的侧边作品栏；无主页标识的卡不响应
+    if (event.target.closest(".work-info")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!work.authorHomeUrl) return;
+      sidebar.openSidebar(
+        { uid: work.uid, nickname: work.nickname, profileUrl: work.authorHomeUrl },
+        el,
+      );
+      return;
+    }
+
     if (state.batchMode) {
-      // 选中命中区 = 卡片内容区（.work-media）；作者/日期所在信息条不改变选中态。
-      // 播放/静音/进度控件已在上面各自收口，不会进入这里
+      // 选中命中区 = 卡片内容区（.work-media）；信息条已在上面按「开侧栏」收口，
+      // 播放/静音/进度控件也各自收口，不会到达这里
       if (event.target.closest(".work-media")) {
         batch.toggleBatchSelect(work.awemeId, el.querySelector(".work-checkbox"), event.shiftKey);
       }
@@ -395,11 +426,14 @@ class WorksGrid extends VirtualGrid {
   }
 
   // 关详情后滚回原卡片：按 awemeId 定位（详情导航以网格已渲染顺序为准，期间网格可能
-  // 已重渲、下标不可信）。目标下标取已渲染快照（与挂载卡 DOM 同序），快照缺失才回退视图
+  // 已重渲、下标不可信）。目标下标取已渲染快照（与挂载卡 DOM 同序），快照缺失才回退视图。
+  // 仅由 Detail.closeDetail 在「网格导航源会话」关闭时调用（awemeId = 会话最后展示的
+  // 作品，跳转结果自然落位）；外部导航源（侧栏作品卡）会话关闭详情不得调用本方法——
+  // 侧栏与主网格是两套独立浏览上下文，网格视窗不得被无关会话改写
   restoreGridScroll(awemeId = null) {
     if (awemeId == null) return;
     const idStr = String(awemeId);
-    const view = this.renderedItems() || search.getWorksView();
+    const view = this.renderedItems() || worksViewModel.getWorksView();
     const idx = view.findIndex((w) => String(w.awemeId) === idStr);
     if (idx === -1) return;
     requestAnimationFrame(() => {
@@ -422,7 +456,7 @@ class WorksGrid extends VirtualGrid {
       const layout = this.getGridLayout();
       const cardW = layout
         ? layout.cardW
-        : parseInt(getComputedStyle(document.documentElement).getPropertyValue(WORKS_CARD_SIZE_VAR)) ||
+        : parseInt(getComputedStyle(document.documentElement).getPropertyValue("--dy-card-size")) ||
           config.CARD_SIZE_FALLBACK;
       const cols = layout
         ? layout.cols
@@ -449,7 +483,7 @@ class WorksGrid extends VirtualGrid {
       const card = media.closest(".work-card");
       if (!card) return;
       if (this.#currentMediaCard === card) return;
-      // 先停上一张卡的预览再判模式/弹窗守卫：批量模式、弹窗打开、熔断期间换卡
+      // 先停上一张卡的预览再判模式/弹窗守卫：批量模式、弹窗打开时换卡
       // 也必须静音旧视频，否则旧预览只能依赖本委托链清理，漏掉即音频残留
       if (this.#currentMediaCard) {
         const prevVideo = this.#currentMediaCard.querySelector(".work-video-player");
@@ -457,7 +491,8 @@ class WorksGrid extends VirtualGrid {
       }
       if (state.batchMode) return;
       if (!dom.dialogOverlay.classList.contains("hidden")) return;
-      if (detail.mediaRetryBlocked()) return;
+      // 熔断只抑制重试，不再阻断新卡首播：媒体健康度差时仍允许这张卡试一次，
+      // 正常卡可直接 canplay 并 markMediaOk 复位熔断；失效卡由 error 路径立即降级。
       const video = card.querySelector(".work-video-player");
       if (!video || !this.#videoStates.has(video)) return;
       const st = this.#videoStates.get(video);
@@ -471,7 +506,7 @@ class WorksGrid extends VirtualGrid {
         video.src = card.dataset.videoUrl || "";
         video.currentTime = 0;
         video.muted = state.mediaMuted;
-        st.muteBtn.innerHTML = state.mediaMuted ? config.icons.mute : config.icons.unmute;
+        st.muteBtn.classList.toggle("muted", state.mediaMuted);
         video.load();
         const onCanPlay = () => {
           if (!video.dataset.hovered) return;
@@ -559,6 +594,9 @@ class WorksGrid extends VirtualGrid {
       st.timeSpan.textContent = `0:00 / ${detail.formatTime(video.duration)}`;
     });
     video.addEventListener("error", () => {
+      // 指针已离开/预览已停止后的迟到 error 不再计数与重试（对齐 sidebar 的 hovered 守卫）；
+      // 否则失效卡在后台继续喂全局熔断窗口，并可能在下一张卡起播时并发 load()
+      if (!video.dataset.hovered) return;
       detail.handleVideoError(video, {
         onMax: () => { st.timeSpan.textContent = "⚠ 链接失效"; },
         onRetry: (retries, delay) => {
@@ -568,23 +606,28 @@ class WorksGrid extends VirtualGrid {
     });
     video.addEventListener("play", () => {
       clearTimeout(video._retryTimer);
-      st.playBtn.innerHTML = config.icons.pause;
+      st.playBtn.classList.add("playing");
     });
     video.addEventListener("pause", () => {
-      st.playBtn.innerHTML = config.icons.play;
+      st.playBtn.classList.remove("playing");
     });
   }
 
-  // 封面代际自增：updateCardsDOM 会复用同一节点再次入队，作废在途探针的乱序回填
+  // 封面入队：同一封面已在显示（coverUrl）或在途（coverPending）即跳过——广播更新
+  // 常带相同 cover，重入会推进 coverGen 作废在途探针，把正在加载的封面反复重启。
   #enqueueCover(img, url) {
+    if (!url || img.dataset.coverUrl === url || img.dataset.coverPending === url) return;
+    img.dataset.coverPending = url;
     const gen = String((Number(img.dataset.coverGen) || 0) + 1);
     img.dataset.coverGen = gen;
     this.#probeQueue.enqueue({ img, url, gen });
   }
 
-  // 赋 src 前置三态：thumb 先透明，露出 .work-media 渐变占位底
+  // 赋 src 前置三态：thumb 先透明，露出 .work-media 渐变占位底；同时纳入屏内判定集
+  //（容器回收复用同一节点，重复 observe 幂等）
   #stageThumb(thumb) {
     thumb.classList.add("media-loading");
+    this.#onScreen.observe(thumb);
   }
 }
 
@@ -603,5 +646,11 @@ export const collectionsGrid = new WorksGrid({
 // 回顾域作品批次：复用作品卡与详情播放器，itemKey 仍为源作品 awemeId
 export const reviewWorksGrid = new WorksGrid({
   emptyMsg: "还没有回顾批次",
-  emptyHint: "点击「重新配置」从任意域随机抽取一批数据",
+  emptyHint: "在顶栏选择来源域，点击「随机替换」抽取一批作品",
 });
+
+// 网格实例登记（GridRegistry 不反向 import 网格类；消费方只查表）
+gridRegistry.register("works", worksGrid);
+gridRegistry.register("favorites", favoritesGrid);
+gridRegistry.register("collections", collectionsGrid);
+gridRegistry.register("reviewWorks", reviewWorksGrid);

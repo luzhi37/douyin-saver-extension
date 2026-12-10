@@ -1,5 +1,7 @@
 // ---------- VirtualGrid（抽象基类，仅导出 class 不实例化） ----------
-import { config, dom } from '../core.js';
+import { config, dom, store } from '../core.js';
+import { gridRegistry } from './grid-registry.js';
+import { computeGridLayout } from './grid-layout.js';
 
 // ---------- 程序化滚动标记 ----------
 // 代码写 scrollTop（锚点补偿 / 头部占位补偿 / 回顶）不是用户快滚意图，不能被快滚判定
@@ -7,7 +9,7 @@ import { config, dom } from '../core.js';
 // scroll 事件异步到达，且七个网格实例共享同一个 #mainGrid —— 一次性布尔会被第一个实例
 // 吞掉，因此记录「回写后的实际 scrollTop + 时刻」：窗口内落到同值的事件按程序化处理。
 // 超时或值被后续布局 clamp 掉时退回常规判定（有 #wakeFrozenDrain 兜底，不会卡死）
-const PROGRAMMATIC_SCROLL_WINDOW_MS = 150;
+// 窗口长度固定 150ms（config.PROGRAMMATIC_SCROLL_WINDOW_MS，2026-12-03 移出设置）。
 let programmaticScroll = null; // { value, at }
 
 // 调用方在写 dom.mainGrid.scrollTop 之后调用（读回实际值，含浏览器 clamp）
@@ -19,6 +21,10 @@ export function noteProgrammaticScroll() {
 export class VirtualGrid {
   #observer = null;
   #unloadObserver = null;
+  // 两个观察圈创建时的 rootMargin（性能改值后 refreshScrollBands 据此判断是否需要重建；
+  // IO 的 rootMargin 只在构造时读取，改 config 不会影响已建实例）
+  #observerMargin = "";
+  #unloadObserverMargin = "";
   #fillQueue = [];
   #drainRafId = 0;
   // 停稳降级分帧：unload IO 成批积压的待降级卡（快滚期冻结），按帧预算 drain
@@ -97,10 +103,6 @@ export class VirtualGrid {
   // 容器宽度观察（窗口缩放等被动路径）：RO 回调内只登记、不写，落笔推迟一帧
   #resizeObserver = null;
   #resizeRafId = 0;
-  #cardSizeVar = "--dy-card-size";
-  // 卡宽容差带（占理想卡宽比例）：默认取全局 config，子类可经构造参数按域覆盖
-  #sizeBandMin = config.CARD_SIZE_BAND_MIN;
-  #sizeBandMax = config.CARD_SIZE_BAND_MAX;
 
   constructor({
     container,
@@ -109,14 +111,8 @@ export class VirtualGrid {
     itemKey,
     emptyMsg,
     emptyHint,
-    cardSizeVar,
-    sizeBandMin,
-    sizeBandMax,
   }) {
     this.#container = container;
-    if (cardSizeVar) this.#cardSizeVar = cardSizeVar;
-    if (sizeBandMin) this.#sizeBandMin = sizeBandMin;
-    if (sizeBandMax) this.#sizeBandMax = sizeBandMax;
     this.#itemClass = itemClass;
     this.#skeletonClass = skeletonClass;
     this.#itemKey = itemKey;
@@ -161,9 +157,37 @@ export class VirtualGrid {
     return 0;
   }
 
+  // 卡宽容差带（占理想卡宽比例，下/上限）：主网格全域共用一套（config.CARD_SIZE_BAND_*，
+  // 作品卡 / 作者卡一致；侧边作品栏另有固定卡宽设置，不参与容差带）。每次布局现取、
+  // 不在构造时快照——「外观」设置改卡宽/百分比后经 refreshLayout() 重落布局即生效
+  sizeBand() {
+    return { min: config.CARD_SIZE_BAND_MIN, max: config.CARD_SIZE_BAND_MAX };
+  }
+
+  // 理想卡宽（主网格单一 CSS 变量 --dy-card-size，由「外观」设置注入；作品卡/作者卡
+  // 同一套尺寸；侧边作品栏读自己的 --sb-card-size）：只读、无缓存——设置保存后下一次
+  // 布局立即读到新值
+  idealCardWidth() {
+    return (
+      parseInt(getComputedStyle(document.documentElement).getPropertyValue("--dy-card-size")) ||
+      config.CARD_SIZE_FALLBACK
+    );
+  }
+
+  // 纯计算布局（无 DOM 写入）：给定容器内容宽返回 { cols, cardW }。仅供本类与外部只读
+  // 估算使用（侧栏卡宽已解耦，不再复用本函数求解档位）
+  layoutFor(containerW) {
+    return computeGridLayout(containerW, this.idealCardWidth(), this.sizeBand(), config.CARD_GAP);
+  }
+
   // 清场换壳后重指向新容器（容器级事件监听与 RO 都绑在 #mainGrid 上，不受换壳影响）
   attachContainer(el) {
     this.#container = el;
+  }
+
+  // 只读容器（子类局部更新卡片时按 data-* 查节点；不要暴露给外部改写）
+  get containerEl() {
+    return this.#container;
   }
 
   // 改宽锚点登记（可选）：调用方在会改列数的 mutate（侧栏折叠/展开/拖宽落点）之前调用，
@@ -181,10 +205,20 @@ export class VirtualGrid {
     // 节点复用重排：wipe 前按 key 收集旧窗口卡（见 #collectReusableNodes），新视图同键
     // 槽位直接搬运原节点——已填充卡的封面/文案/媒体状态原样保留，不重探不重建，消除
     // 「整屏回灰骨架再回填」的二次刷屏。itemMap 与随后重置共用同一次键扫描
-    const itemMap = new Map(items.map((item) => [item[this.#itemKey], item]));
+    // 单循环建索引：避免 items.map 先产出一份 40k/100k 的临时 pair 数组；
+    // 键集不再按全量构造（#resetRenderState 已置空 #viewKeys，页追加时按需登记）
+    const itemMap = new Map();
+    for (const item of items) itemMap.set(item[this.#itemKey], item);
     const reusable = this.#collectReusableNodes(itemMap);
+    // O(1) 换壳：旧容器整树脱离渲染树，拆卸/GC 交给空闲帧；复用节点仍是有效 JS 引用。
+    // 小列表/非活动容器保留同步 innerHTML 清空，避免为空态也制造额外壳。
+    const canSwap =
+      this.#slots.length > config.RENDER_SHELL_SWAP_MIN &&
+      this.#container === dom.mainContainer;
+    const staleShell = canSwap ? gridRegistry.replaceContainer() : null;
     this.#container.className = "main-container";
-    this.#container.innerHTML = "";
+    if (staleShell) gridRegistry.destroyDetached(staleShell);
+    else this.#container.innerHTML = "";
     dom.emptyState.classList.add("hidden");
     dom.errorState.classList.add("hidden");
 
@@ -192,7 +226,10 @@ export class VirtualGrid {
     this.#resetRenderState(itemMap);
     // 视图快照（键控扩容取数源）：浅拷贝隔离，头插/移除的原地维护不反噬调用方数组
     this.#viewItems = items.slice();
-    this.#viewKeys = new Set(items.map((item) => item[this.#itemKey]));
+    // 视图序已整表替换：通知详情等导航消费者重算 K/N（网格导航源 = #viewItems）
+    store.notify("grid-order-changed");
+    // 初始条目的 key 已在 #itemMap；#viewKeys 保持空集，页追加/头插再按需登记。
+    // 不在此按全量 new Set(items.map(...))：render 是域/组/筛选切换的同步热路径。
 
     // 重置后落自适应卡宽（列数/轨宽；resetRenderState 清布局字段，必须在其后落笔）：
     // 后续骨架卡直接铺进正确网格轨，避免「先按旧轨宽成行、落笔后再重排」的一帧错排
@@ -342,7 +379,7 @@ export class VirtualGrid {
   // 分页渐进加载追加（loadDomainData → main.js 按筛选态分流后调用）：新页骨架接在
   // 已渲染网格尾部，页序 savedAt 降序与既有排列单调一致。复用两段式铺设约束：
   // 游离 fragment 拼装、一次挂载、挂载后再交接分圈观察。首屏 buildChunk 未完成时
-  // 排队，完成后 drain。已挂载数达到 GRID_PREMOUNT_CAP 后只登记不挂载——活动 DOM
+  // 排队，完成后 drain。已挂载数达到 GRID_MOUNT_MAX 后只登记不挂载——活动 DOM
   // 规模由滚近扩容（#extendSlotsTo）决定，不再被自动翻页推满
   appendItems(items) {
     if (!items.length) return;
@@ -360,8 +397,10 @@ export class VirtualGrid {
     for (const item of items) {
       const key = item[this.#itemKey];
       if (this.#itemMap.has(key)) continue; // 页间边界重复去重
+      // 先登记视图、后写 itemMap：#trackViewItem 同时查 itemMap 与 #viewKeys，
+      // 反过来会让新页条目被刚写入的 itemMap 命中而漏登记
+      this.#trackViewItem(item);
       this.#itemMap.set(key, item);
-      this.#trackViewItem(item); // 快照随真实追加生长（键控扩容取数序）
       // 活动 DOM 上限：超出预铺上限的已加载条目只登记不挂载（数据仍在 #viewItems /
       // #itemMap，滚近由键控扩容铺真卡）。自动翻页会把整域条目全部挂进 DOM——2 万条
       // 时改一次卡宽就是全量重排（实测约 900ms），是折叠侧栏卡顿的根因
@@ -381,11 +420,13 @@ export class VirtualGrid {
 
   // 视图快照登记（按 key 去重）：页序单调，push 即与视图同序。
   // 同时抬高预铺目标下界到「已加载条目数」——对齐模式的筛选视图总量要等全量到达才可知，
-  // totalSlots 不能停在首页渲染时的快照长度，否则尾部占位不随页增长、后到条目滚不到
+  // totalSlots 不能停在首页渲染时的快照长度，否则尾部占位不随页增长、后到条目滚不到。
+  // 判重同时查 itemMap 与 #viewKeys：#applyFill 在写 itemMap 之前就登记视图，
+  // 初始条目在 itemMap、页追加条目在 #viewKeys；两者缺一都会造成重复/漏登记。
   #trackViewItem(item) {
     if (!this.#viewItems) return;
     const key = item[this.#itemKey];
-    if (this.#viewKeys.has(key)) return;
+    if (this.#itemMap.has(key) || this.#viewKeys.has(key)) return;
     this.#viewKeys.add(key);
     this.#viewItems.push(item);
     if (this.#viewItems.length > this.#totalSlots) this.#totalSlots = this.#viewItems.length;
@@ -426,6 +467,14 @@ export class VirtualGrid {
     }
     // 视图下标 → 槽位下标（窗口起点 headTrim），本页跨窗口上界时由此得到负落点
     const slotStart = startIndex - this.#headTrim;
+    // 页起点越过当前挂载窗口末端：只登记快照/itemMap，不向窗口尾部追加。窗口与页之间
+    // 若隔着一整段未挂载条目，直接追加会在 DOM 里留下空档——槽位序从此与快照下标错位，
+    // Shift 区间按错位下标圈选会从小段突然变成整页级大段（100+ → 1000+）。滚近时由
+    // 键控扩容/整窗重挂按快照下标铺真卡，不占窗口。
+    if (slotStart > this.#slots.length) {
+      for (const item of items) this.#itemMap.set(item[this.#itemKey], item);
+      return;
+    }
     // 落点自锚定：以首个无键占位卡为基准、与窗口内落点取小者。删除会使 #slots 相对
     // 页序收缩（拼装窗口内的在途删除、push→回填 rAF 间隙的删除），传入 start 按删除
     // 前状态长度计算，直接对号会整页写偏、留下永久无键灰卡；网格的键前缀是唯一
@@ -457,7 +506,7 @@ export class VirtualGrid {
     // 回退 CSS 变量旧估算（本方法只在 render 之后可达，落笔值恒在，回退纯防御）
     const cardW =
       this.#layoutCardW ||
-      parseInt(getComputedStyle(document.documentElement).getPropertyValue(this.#cardSizeVar)) ||
+      parseInt(getComputedStyle(document.documentElement).getPropertyValue("--dy-card-size")) ||
       config.CARD_SIZE_FALLBACK;
     const cols =
       this.#layoutCols ||
@@ -504,10 +553,30 @@ export class VirtualGrid {
   // 已渲染顺序快照（与挂载卡 DOM 一一对应的唯一权威顺序）：Batch 的 Shift 区间按它取序，
   // 保证「所见即所选」。不得改用 SearchBar 视图函数现算——排序/筛选后视图可能已随数据
   // 重算（作者作品数 rank 重排、渐进加载静默累积），DOM 却仍是上一版渲染顺序，按视图
-  // 下标圈选会把区间落到视口/挂载窗口之外（见 docs/11「Shift 连选」）。render 前/abort
+  // 下标圈选会把区间落到视口/挂载窗口之外（见 docs/07-options-ui.md「批量」）。render 前/abort
   // 后为 null，调用方回退视图函数。返回共享数组，调用方只读
   renderedItems() {
     return this.#viewItems;
+  }
+
+
+  // 当前挂载卡的 key 顺序（窗口内所见顺序；无键占位卡为 null）。Shift 连选在锚点/
+  // 目标都挂载于窗口内时以此为准：快照与 DOM 理论同序，一旦维护口径失配，用户看到
+  // 的卡序才是「所见即所选」的权威顺序（#slots 即容器子节点同序）。只读，返回新数组。
+  mountedItemKeys() {
+    return this.#slots.map((card) => card.dataset[this.#itemKey] || null);
+  }
+  // 已受理但尚未进入 #viewItems 的条目也算“已知视图长度”，供页对齐续填取起点/K。
+  // 首屏分块未完成时 fillSlots 会进 #pendingFills；appendItems/insertItems 也会在
+  // chunk 窗口内排队。三者都是已受理条目，只按长度累加，不求下标。
+  // 注意：#pendingAppends 若来自 #applyFill 已先 #trackViewItem 的 misses，会被重复计数；
+  // 当前 #applyFill 仅在 #chunkRaf===0 时执行且同步 #mountAppend，不会产生这种队列。
+  getKnownViewLength() {
+    let n = this.#viewItems?.length || 0;
+    for (const f of this.#pendingFills) n += f.items.length;
+    for (const p of this.#pendingAppends) n += p.length;
+    for (const p of this.#pendingInserts) n += p.items.length;
+    return n;
   }
 
   // ---------- 头插原语（STORE_CHANGED 增量收口） ----------
@@ -517,7 +586,7 @@ export class VirtualGrid {
     return this.#scrollFast;
   }
 
-  // 位插：调用方（main.js 收口管线）已把条目按视图序同步 splice 进 state 的同一位置，
+  // 位插：调用方（StoreSync 增量收口管线）已把条目按视图序同步 splice 进 state 的同一位置，
   // 本方法在 #slots 对位 splice + 挂载骨架卡（内容由既有 IO 填充管线补齐），维持
   // 「slots[i] ↔ state[i]」键前缀对齐不变量——removeItems 的对偶操作。items 须已按
   // 视图序排好且落点连续（合批由调用方负责）。返回 false = 口径意外（重复键/落点
@@ -530,7 +599,9 @@ export class VirtualGrid {
       this.#pendingInserts.push({ index, items });
       return true;
     }
-    return this.#insertAt(index, items);
+    const ok = this.#insertAt(index, items);
+    if (ok) store.notify("grid-order-changed");
+    return ok;
   }
 
   // 视图下标分派：落在已回收头部的只登记快照（窗口外由 padding 代表，不挂卡）；
@@ -540,11 +611,22 @@ export class VirtualGrid {
     return this.#mountInsert(index - this.#headTrim, items);
   }
 
+  // 视图快照位插：常规批量一次 splice；>4096 条退回逐条倒插，避免超大 spread 参数栈
+  //（当前调用方上限 1500，此分支仅作未来上界保护）
+  #spliceViewItems(at, items) {
+    if (items.length <= 4096) {
+      this.#viewItems.splice(at, 0, ...items);
+      return;
+    }
+    for (let i = items.length - 1; i >= 0; i--) this.#viewItems.splice(at, 0, items[i]);
+  }
+
   // 头插落点已回收：快照位插 + itemMap 登记，窗口起点后移 items.length，不产生 DOM
   #insertAboveWindow(index, items) {
     if (this.#viewItems) {
       const at = Math.min(index, this.#viewItems.length);
-      for (let i = items.length - 1; i >= 0; i--) this.#viewItems.splice(at, 0, items[i]);
+      // 批量一次 splice：1500 条逐条位插在 10 万级快照上是 O(n×m) 的主线程尖峰
+      this.#spliceViewItems(at, items);
     }
     for (const item of items) {
       this.#itemMap.set(item[this.#itemKey], item);
@@ -606,7 +688,7 @@ export class VirtualGrid {
     // 尾部追加，保持快照内有序
     if (this.#viewItems) {
       const at = Math.min(this.#headTrim + index, this.#viewItems.length);
-      for (let i = items.length - 1; i >= 0; i--) this.#viewItems.splice(at, 0, items[i]);
+      this.#spliceViewItems(at, items);
       for (const item of items) this.#viewKeys.add(item[this.#itemKey]);
     }
     const fragment = document.createDocumentFragment();
@@ -641,6 +723,7 @@ export class VirtualGrid {
         console.warn("[DDM] queued insert mismatch, waiting for next full render");
       }
     }
+    store.notify("grid-order-changed");
   }
 
   // 加载收尾：尾部仍无键的占位卡 = 预铺数超出实际条目的兜底残余（page-0 total 与到
@@ -772,7 +855,9 @@ export class VirtualGrid {
         if (cols && rowH > 0) {
           const viewRows = Math.max(1, Math.ceil(dom.mainGrid.clientHeight / rowH));
           const vr = Math.max(0, Math.floor(dom.mainGrid.scrollTop / rowH));
-          this.#remountWindow(Math.max(0, vr - Math.max(6, viewRows * 4)));
+          this.#remountWindow(
+            Math.max(0, vr - this.#windowMarginRows(viewRows)),
+          );
         }
       }
     }
@@ -785,6 +870,7 @@ export class VirtualGrid {
     // 发观察入口，就会永久停在灰骨架直到用户滚动。与 #finishRender 同一条收口纪律——
     // 变更完成后下一帧统一补一次视口追赶
     if (removed && !this.#chunkRaf) this.#scheduleCatchUp();
+    if (removed) store.notify("grid-order-changed");
   }
 
   // 中止未完成的分块渲染（域切换时调用，防止旧域骨架卡/observer 残留到共享容器）
@@ -805,6 +891,8 @@ export class VirtualGrid {
       this.#unloadObserver.disconnect();
       this.#unloadObserver = null;
     }
+    this.#observerMargin = "";
+    this.#unloadObserverMargin = "";
     this.#pendingSkeletons = [];
     this.#pendingAppends = [];
     this.#pendingFills = [];
@@ -902,6 +990,7 @@ export class VirtualGrid {
       // 无需随换壳重挂
       { root: dom.mainGrid, rootMargin: config.UNLOAD_ROOT_MARGIN },
     );
+    this.#unloadObserverMargin = config.UNLOAD_ROOT_MARGIN;
   }
 
   // 降级分帧 drain：快滚期保持冻结（旧门控语义不变）；停稳后让位于填充队列（视口
@@ -964,6 +1053,7 @@ export class VirtualGrid {
       // 必须相对滚动口自身矩形展开，否则被祖先裁剪抵消、卡片入画前不预填
       { root: dom.mainGrid, rootMargin: config.OBSERVER_ROOT_MARGIN },
     );
+    this.#observerMargin = config.OBSERVER_ROOT_MARGIN;
   }
 
   // 分圈观察的入队端（分圈推进机制与全量 observe 的成本依据见 #ensureFillObserver）：
@@ -1002,7 +1092,7 @@ export class VirtualGrid {
     const prog = programmaticScroll;
     const programmatic =
       Boolean(prog) &&
-      performance.now() - prog.at <= PROGRAMMATIC_SCROLL_WINDOW_MS &&
+      performance.now() - prog.at <= config.PROGRAMMATIC_SCROLL_WINDOW_MS &&
       Math.abs(st - prog.value) <= 1;
     if (!programmatic) {
       this.#scrollFast = Math.abs(st - this.#lastScrollTop) > config.FAST_SCROLL_THRESHOLD;
@@ -1125,23 +1215,37 @@ export class VirtualGrid {
     const skelTmpl = this.#getSkeletonTemplate();
     let cursor = -1;
     let anchorKey = null;
+    let anchorSlot = -1;
     for (let i = this.#slots.length - 1; i >= 0; i--) {
       anchorKey = this.#slots[i].dataset[this.#itemKey];
-      if (anchorKey) break;
+      if (anchorKey) {
+        anchorSlot = i;
+        break;
+      }
     }
     if (anchorKey) {
-      cursor = snapshot.findIndex((w) => w[this.#itemKey] === anchorKey);
-      // 锚不在快照（头插/移除维护窗口外的口径异常）：不扩容，留待整刷自愈
-      if (cursor < 0) return 0;
+      // 槽位 i 对应快照下标 #headTrim + i（insert/remove/syncWindow 同步维护）；
+      // 先 O(1) 校验锚点，失配才回退 findIndex，避免每次深滚都全量扫快照。
+      const anchorIndex = this.#headTrim + anchorSlot;
+      const candidate = snapshot[anchorIndex];
+      if (candidate && candidate[this.#itemKey] === anchorKey) {
+        cursor = anchorIndex;
+      } else {
+        cursor = snapshot.findIndex((w) => w[this.#itemKey] === anchorKey);
+        // 锚不在快照（头插/移除维护窗口外的口径异常）：不扩容，留待整刷自愈
+        if (cursor < 0) return 0;
+        if (config.DEBUG_GRID_ASSERT) {
+          console.warn("[DDM] extend anchor invariant miss", { anchorSlot, anchorIndex, anchorKey });
+        }
+      }
     }
     // 槽尾无带键卡（理论不该出现）：cursor 保持 -1，从快照头部续铺
     const frag = document.createDocumentFragment();
     const nodes = [];
     for (let i = this.#slots.length; i < next; i++) {
-      // 在册判定：render 已把视图全集登记进 itemMap——命中才克隆带键卡。旧实现条件
-      // 写反（!has 才克隆），条件恒假、扩容全落无键占位卡，封闭视图预铺以远成永久
-      // 骨架区（2026-09 修复）；快照含已移除条目（removeItems 已从 itemMap 摘除）时
-      // 落占位兜底
+      // 在册判定：render 已把视图全集登记进 itemMap——命中才克隆带键卡；条件写反会让
+      // 扩容全落无键占位卡，封闭视图预铺变成永久骨架区。快照含已移除条目（removeItems
+      // 已从 itemMap 摘除）时落占位兜底
       const item = snapshot[++cursor];
       const card =
         item && this.#itemMap.has(item[this.#itemKey])
@@ -1165,46 +1269,19 @@ export class VirtualGrid {
   // 带宽直接解出）；带内各候选均零空白，取 |w(c) − ideal| 最小者——w 恰等于 ideal 的
   // c 就是旧 floor 值，故列数相对旧值只增不减（密度不回退）。可行域外（相邻列宽差
   // 跨过整个带宽）：容差带按硬约束处理——取 hi 列并把卡宽钳到 maxW，余量交给
-  // justify-content: center 均分，绝不向下破下限（2026-11 定案：破下限会让侧栏
-  // 固定的「最小卡宽」反过来比网格卡更宽，两个面板尺寸对不上）。结果以 inline style
-  // 写容器：gridTemplateColumns 定列（替代样式表 auto-fill 兜底）、--dy-card-actual
-  // 供 .work-card 宽高联动；容器擦除不清 inline style，跨域重渲由下一次
-  // #applyLayout 以当域理想卡宽覆盖（works 族 249 / followings 212，经子类传入的
-  // #cardSizeVar 读取）
+  // justify-content: center 均分，绝不向下破下限（破下限会让卡片小到不可读）。结果以
+  // inline style 写容器：gridTemplateColumns 定列（替代样式表 auto-fill 兜底）、
+  // --dy-card-actual 供 .work-card 宽高联动；容器擦除不清 inline style，跨域重渲由下一次
+  // #applyLayout 以理想卡宽覆盖（--dy-card-size，当前值由「外观」设置注入；作品卡 /
+  // 作者卡同一套；容差带经 sizeBand() 现取）。列数/卡宽数学只在 grid-layout.js 的
+  // computeGridLayout 一份；侧边作品栏使用独立的固定卡宽设置，不再复用本布局
   #applyLayout() {
     const W = this.#container.clientWidth;
     if (W <= 0) return; // 空态隐藏/换壳间隙：不落笔，样式表兜底继续生效
     this.#lastLayoutW = W;
-    const gap = config.CARD_GAP;
-    const ideal =
-      parseInt(getComputedStyle(document.documentElement).getPropertyValue(this.#cardSizeVar)) ||
-      config.CARD_SIZE_FALLBACK;
-    const minW = ideal * this.#sizeBandMin;
-    const maxW = ideal * this.#sizeBandMax;
-    const hi = Math.max(1, Math.floor((W + gap) / (minW + gap)));
-    const lo = Math.max(1, Math.ceil((W + gap) / (maxW + gap)));
-    let cols = lo;
-    if (lo <= hi) {
-      let bestDev = Infinity;
-      for (let c = lo; c <= hi; c++) {
-        const w = (W - (c - 1) * gap) / c;
-        const dev = Math.abs(w - ideal);
-        // 平手取列多者（偏向密度）；w(c) 单调递减 → 偏差 V 形，线性扫全程即全局最优
-        if (dev < bestDev || (dev === bestDev && c > cols)) {
-          cols = c;
-          bestDev = dev;
-        }
-      }
-    } else {
-      // 容差带是硬约束（2026-11 定案：破下限会让侧栏「最小卡宽」反过来比网格卡更宽）：
-      // 宁可少排一列（hi 列，卡宽钳到 maxW），把余量交给 justify-content: center 均分，
-      // 也不允许卡宽低于 ideal×sizeBandMin
-      cols = hi;
-    }
-    // 钳上限（仅钳上限分支生效）；1/64px（LayoutUnit）向下对齐：杜绝浮点和 > W 的
-    // 1e-13 级横向溢出（#mainGrid overflow-y:auto 使 overflow-x 同为 auto，亚像素
-    // 越界会顶出横向滚动条）
-    const cardW = Math.floor(Math.min((W - (cols - 1) * gap) / cols, maxW) * 64) / 64;
+    const layout = this.layoutFor(W);
+    if (!layout) return;
+    const { cols, cardW } = layout;
     // 列数与卡宽都没变（亚像素级改宽/重复通知）：不落笔——重写轨宽/--dy-card-actual
     // 会让整棵已挂载子树重新解析样式与布局，纯属白付
     if (cols === this.#layoutCols && cardW === this.#layoutCardW) return;
@@ -1213,9 +1290,12 @@ export class VirtualGrid {
     const style = this.#container.style;
     style.gridTemplateColumns = `repeat(${cols}, ${cardW}px)`;
     style.setProperty("--dy-card-actual", cardW + "px");
+    // 布局落笔后广播：侧边作品栏据此在容器基准宽变化时重解面板宽度（卡宽已解耦，
+    // 事件载荷只保留实际卡宽供其他只读消费方）
+    store.notify("grid-layout-changed", { cardW });
   }
 
-  // 容器宽度变化入口（RO 回调）：右栏折叠/窗口缩放/作者侧边栏拖宽。按活跃实例门控
+  // 容器宽度变化入口（RO 回调）：窗口缩放/作者侧边栏拖宽。按活跃实例门控
   // ——各网格单例共享同一 #mainContainer、各自 RO 都会触发，#observer/#chunkRaf 仅活跃
   // 网格非空（render 建链、abortRender 断链），据此互斥落笔。列数变化会重排全部行：
   // 尾部占位与视口带区估算同步失效，rAF 后（新轨宽生效）统一补齐
@@ -1225,7 +1305,7 @@ export class VirtualGrid {
     // 自身写入的回读通知在此截断。但**本回调内一律不写**——写会改变容器尺寸，
     // 浏览器对同帧未送完的观察报「ResizeObserver loop completed with undelivered
     // notifications」；改宽落笔统一挪到下一帧 rAF（窗口缩放容忍一帧延迟，侧栏
-    // 折叠/展开走 syncContainerWidth 同步路径，见 Sidebar/AppShell 调用点）
+    // 折叠/展开走 syncContainerWidth 同步路径，见 Sidebar 调用点）
     const W = this.#container.clientWidth;
     if (W <= 0 || W === this.#lastLayoutW) return;
     if (this.#resizeRafId) return;
@@ -1262,6 +1342,116 @@ export class VirtualGrid {
     this.#skipExtendOnce = true;
     this.#skipWindowOnce = true;
     this.#scheduleCatchUp();
+  }
+
+  // 外观（理想卡宽/容差带/卡片间隙）变更后强制重落布局：容器宽没变时 syncContainerWidth
+  // 会被「上次落笔宽」守卫挡掉，这里先清守卫再走同一条锚点补偿路径；未活跃网格
+  // （无 observer/渲染链）照旧早退，下次 render 自会按新值重算。
+  // 行高 = 卡高 + 间距：改间距时列数/卡宽可能一格没变（#applyLayout 早退），而实测行高
+  // 缓存按「列数×卡宽」记，必须在这里一并作废，否则滚动条总长仍按旧间距预留。
+  // 作品族行高有解析式（rowHeightFor 含 CARD_GAP），作者族只能实测：先在同步路径补测
+  // 一次再重落头部占位（一次性强制重排，只发生在外观保存时，不进滚动帧）
+  refreshLayout() {
+    this.#lastLayoutW = 0;
+    this.#reserveKey = "";
+    this.#reserveRowH = 0;
+    this.syncContainerWidth();
+    if (this.#headTrim > 0 && this.#layoutCols && this.#rowH() <= 0) {
+      this.#reserveRowH = this.#measureRowH();
+      this.#reserveCols = this.#layoutCols;
+      this.#reserveKey = this.#layoutCols + "x" + this.#layoutCardW + "x" + config.CARD_GAP;
+      this.#syncHeadPad();
+    }
+    this.#scheduleCatchUp();
+  }
+
+  // 性能「网格 → 挂载」改活动 DOM 硬上限后收口：调小立即按当前视口整窗重挂（#syncWindow
+  // 内部按新上限收回）；调大且已加载数落入非窗口化区间时补铺到 known。只改预铺上限
+  // （prevMountMax 与当前值相同）不重排当前视图——它只影响下一次 render 的首帧槽位，
+  // 避免改设置就丢滚动位置。
+  refreshMountLimits(prevMountMax) {
+    if (prevMountMax != null && prevMountMax === config.GRID_MOUNT_MAX) return;
+    if (!this.#viewItems || !this.#slots.length) return;
+    // 预铺拼装/整窗重挂进行中：本帧不改 #slots，收尾交给下一次 catch-up 统一收口
+    if (this.#chunkRaf || this.#remounting) {
+      this.#scheduleCatchUp();
+      return;
+    }
+    const known = Math.min(this.#totalSlots, this.#viewItems.length);
+    if (
+      this.#slots.length > config.GRID_MOUNT_MAX ||
+      (known <= config.GRID_MOUNT_MAX && this.#headTrim > 0)
+    ) {
+      this.#syncWindow();
+      // #syncWindow 在快滚/一次性守卫下可能只让出本帧：补一次 catch-up，下一帧继续收口
+      if (
+        this.#slots.length > config.GRID_MOUNT_MAX ||
+        (known <= config.GRID_MOUNT_MAX && this.#headTrim > 0)
+      ) {
+        this.#scheduleCatchUp();
+      }
+      return;
+    }
+    if (
+      this.#headTrim === 0 &&
+      this.#slots.length < known &&
+      known <= config.GRID_MOUNT_MAX
+    ) {
+      this.#extendSlotsTo(Math.min(known, config.GRID_MOUNT_MAX));
+      this.#syncTailReserve();
+      this.#catchUpToViewport();
+    }
+  }
+
+  // 性能「网格 → 滚动缓冲」变更后重建观察圈：IO 的 rootMargin 只在构造时读取，已建实例必须
+  // 断开重建。填充圈按现有骨架重新分圈（仍受 OBSERVE_CHUNK_SIZE 分批约束，避免一次性
+  // observe 上万节点）；卸载圈对已填充卡全量重观察（活动 DOM ≤ GRID_MOUNT_MAX）。
+  refreshScrollBands() {
+    const fillMargin = config.OBSERVER_ROOT_MARGIN;
+    const unloadMargin = config.UNLOAD_ROOT_MARGIN;
+    const fillChanged = this.#observer && this.#observerMargin !== fillMargin;
+    const unloadChanged = this.#unloadObserver && this.#unloadObserverMargin !== unloadMargin;
+    if (!fillChanged && !unloadChanged) return;
+    if (fillChanged) this.#rebuildFillObserver();
+    if (unloadChanged) this.#rebuildUnloadObserver();
+    // 新圈距下视口带区边界变了：补一次带区追赶，落点附近的骨架立即按新圈观察
+    this.#scheduleCatchUp();
+  }
+
+  #rebuildFillObserver() {
+    this.#observer.disconnect();
+    this.#observer = null;
+    this.#observerMargin = "";
+    this.#sentinelCard = null;
+    // 在册骨架按 DOM 序重新排队；圈内标记清零，交新的分圈逻辑重新分批
+    const skeletons = [];
+    for (const card of this.#container.children) {
+      if (!card.classList.contains(this.#skeletonClass)) continue;
+      delete card.dataset.observed;
+      skeletons.push(card);
+    }
+    this.#pendingSkeletons = skeletons;
+    // 即使当前没有骨架也要建好空观察器：后续 #demote 把完整卡降级回骨架时依赖它
+    // 直接 observe（#demote 不自己 ensure），否则本轮改圈后可能留下无人观察的灰卡
+    this.#ensureFillObserver();
+    if (!skeletons.length) return;
+    this.#extendObservation();
+    // 首圈只覆盖队列最前 OBSERVE_CHUNK_SIZE 个；视口内的骨架需立即补观察，
+    // 否则要等下一次滚动/哨兵推进才进圈
+    this.#catchUpToViewport();
+  }
+
+  #rebuildUnloadObserver() {
+    this.#unloadObserver.disconnect();
+    this.#unloadObserver = null;
+    this.#unloadObserverMargin = "";
+    const filled = [];
+    for (const card of this.#container.children) {
+      if (!card.classList.contains(this.#skeletonClass)) filled.push(card);
+    }
+    if (!filled.length) return;
+    this.#ensureUnloadObserver();
+    for (const card of filled) this.#unloadObserver.observe(card);
   }
 
   // 当前行高（改宽后也有效）：优先解析式（works 族），其次实测缓存（行高与卡宽无关
@@ -1310,13 +1500,31 @@ export class VirtualGrid {
     return children[lo] || null;
   }
 
+  // 实测行高（列数/卡宽/间距任一变化后唯一可靠来源）：优先取首行与第二行首卡的 top 差，
+  // 单行未满时退回「首卡高 + rowGap」（CSS 变量兜底到 config.CARD_GAP）。
+  // 调用方须在布局洁净时调用（RO 回调之后、或设置保存的一次性强制重排），避免额外重排
+  #measureRowH() {
+    const children = this.#container.children;
+    const cols = this.#layoutCols;
+    if (!cols || !children.length) return 0;
+    const first = children[0];
+    const firstTop = first.getBoundingClientRect().top;
+    let rowH = 0;
+    if (children.length > cols) rowH = children[cols].getBoundingClientRect().top - firstTop;
+    if (rowH <= 0) {
+      const gap = parseFloat(getComputedStyle(this.#container).rowGap) || config.CARD_GAP;
+      rowH = first.getBoundingClientRect().height + gap;
+    }
+    return rowH;
+  }
+
   // 尾部占位同步：按「已加载行数 − 已挂行数」写容器 padding-bottom——纯 style 写入、
   // 零卡片追加（大 M 下每次容器追加都是全网格重排，实测单次可达数百 ms，禁用
   // 「预挂余量」路线）。扩容铺卡后占位等量收缩，净高恒定。占位只覆盖**已加载**条目
   // （known = min(总数, 快照长度)）：未加载的尾部保持滚动不可达，杜绝「远跳落进空白」；
   // 已加载未挂载的条目滚近由键控扩容铺真卡。渐进加载期 known 随页到达增长，滚动条
   // 总长与旧「边加载边追加」一致、done 时不跳变。列数取 #applyLayout 落笔值、行高
-  // 跨行实测一次并按「列数×卡宽」缓存（域无关，兼容两域卡尺寸）；单行未满不预留
+  // 跨行实测一次并按「列数×卡宽×间距」缓存（域无关，兼容两域卡尺寸）；单行未满不预留
   #syncTailReserve() {
     const container = this.#container;
     const slots = this.#slots.length;
@@ -1337,20 +1545,12 @@ export class VirtualGrid {
     // 列数取 #applyLayout 落笔值（与 inline 轨宽同源）；未落笔（空态/换壳间隙）不预留
     const cols = this.#layoutCols;
     if (!cols || n === 0) return;
-    // 几何按布局缓存：列数/卡宽不变时行高恒定，滚动帧零读取（原先每帧扫首行至多
-    // 64 张 gBCR）；改宽后 key 变化才重测一次，那一次落在 RO 回调已强制过的布局之后，
+    // 几何按布局缓存：列数/卡宽/间距不变时行高恒定，滚动帧零读取（原先每帧扫首行至多
+    // 64 张 gBCR）；改宽/改间距后 key 变化才重测一次，那一次落在 RO 回调已强制过的布局之后，
     // 不新增重排
-    const key = cols + "x" + this.#layoutCardW;
+    const key = cols + "x" + this.#layoutCardW + "x" + config.CARD_GAP;
     if (this.#reserveKey !== key || this.#reserveRowH <= 0) {
-      const first = children[0];
-      const firstTop = first.getBoundingClientRect().top;
-      let rowH = 0;
-      if (n > cols) rowH = children[cols].getBoundingClientRect().top - firstTop;
-      if (rowH <= 0) {
-        const gap = parseFloat(getComputedStyle(container).rowGap) || config.CARD_GAP;
-        rowH = first.getBoundingClientRect().height + gap;
-      }
-      this.#reserveRowH = rowH;
+      this.#reserveRowH = this.#measureRowH();
       this.#reserveCols = cols;
       this.#reserveKey = key;
     }
@@ -1379,6 +1579,12 @@ export class VirtualGrid {
   }
 
   // ---------- 活动 DOM 窗口（头部回收 + 整窗重挂） ----------
+  // 上下对称的窗口余量统一换算为行：同一设置乘视口行数，最小 8 行，避免小数值时
+  // 上下实际余量因各自最小行数保护而不一致。
+  #windowMarginRows(viewRows) {
+    return Math.max(8, Math.ceil(viewRows * config.GRID_WINDOW_SCREENS));
+  }
+
   // 视口离开窗口舒适带时，把窗口整块重挂到视口位置：窗口外条目只留 padding 占位，
   // 滚动空间（headPad + 窗口高度 + tailPad = 总行数 × 行高）保持不变，scrollTop 无需
   // 修正。活动 DOM 恒定后，改一次卡宽 / 降级 / 删除的 O(N) 成本全部以窗口为分母。
@@ -1410,8 +1616,8 @@ export class VirtualGrid {
     const vr = Math.max(0, Math.floor(Math.max(0, grid.scrollTop) / rowH));
     const mountedRows = Math.ceil(this.#slots.length / cols);
     const totalRows = Math.ceil(total / cols);
-    const pre = Math.max(6, viewRows * 4);
-    const post = Math.max(8, viewRows * 6);
+    const pre = this.#windowMarginRows(viewRows);
+    const post = pre;
     const clampRow = (row) => Math.max(0, Math.min(totalRows - 1, row));
     // 窗口是否已铺到「已加载末尾」：视口底越过文档末行属正常（下方是空白），不算出窗
     const windowEndRow = this.#headRows + mountedRows;
@@ -1475,10 +1681,12 @@ export class VirtualGrid {
         this.#observer.disconnect();
         this.#observer = null;
       }
+      this.#observerMargin = "";
       if (this.#unloadObserver) {
         this.#unloadObserver.disconnect();
         this.#unloadObserver = null;
       }
+      this.#unloadObserverMargin = "";
       this.#pendingSkeletons = [];
       this.#pendingDemotes = [];
       this.#pendingFills = [];

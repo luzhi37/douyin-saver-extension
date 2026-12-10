@@ -1,9 +1,9 @@
-// ---------- ZIP 格式构建（纯函数，zip.js 主线程降级与 zip-worker.js 共享单一实现） ----------
+// ---------- ZIP 格式构建（纯函数，zip-worker.js 的唯一格式实现） ----------
 // 手写 ZIP 容器格式：Local File Header + 数据 + Central Directory + End of Central Directory。
 // 条目名 UTF-8（通用标志位 0x0800），CRC-32 查表，DOS 时间/日期取当前时间；单条目 < 4GB 不涉及 ZIP64。
 // 统一 STORE 方式（method=0）：媒体条目（mp4/jpeg/webp）本身已压缩，deflate 收益 ≈0 且是
 // 打包的最大 CPU 开销——STORE 下数据分片直接引用原 Blob，不复制不压缩。
-// 仅 crc32 与 assembleStoreZip 对外；格式常量与头部构建函数均为模块内部实现细节。
+// 仅 crc32Update 与 assembleStoreZip 对外；格式常量与头部构建函数均为模块内部实现细节。
 
 const ZIP_SIG_LOCAL = 0x04034b50;
 const ZIP_SIG_CENTRAL = 0x02014b50;
@@ -25,12 +25,11 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-export function crc32(bytes) {
-  let crc = 0xffffffff;
+export function crc32Update(crc, bytes) {
   for (let i = 0; i < bytes.length; i++) {
     crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
   }
-  return (crc ^ 0xffffffff) >>> 0;
+  return crc;
 }
 
 function dosDateTime(date) {

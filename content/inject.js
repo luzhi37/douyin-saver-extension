@@ -43,7 +43,8 @@
       FETCH_DETAIL: 8000,
     },
     // 点赞/收藏状态端点，按域组构（favorites=点赞域 digg 端点、collection=收藏 collect 端点；
-    // background CONFIG.CANCEL 仅有 collection——独立模式结构性不支持点赞，两侧形状不同构）：
+    // 独立模式点赞由 background favorite-guard 用页面 localStorage 材料现签 tg blob，
+    // 不再依赖页面 XHR；Tab 模式仍走本文件 XHR）：
     // body(id, active)：active=false 取消（type/action=0）、true 添加（type/action=1）；
     // url 值引用端点原文
     CANCEL: {
@@ -57,16 +58,20 @@
       },
     },
     SECURITY_KEY: "security-sdk/s_sdk_cert_key",
+    GUARD_SIGN_KEY: "security-sdk/s_sdk_sign_data_key/web_protect",
+    SERVER_CERT_KEY: "security-sdk/s_sdk_server_cert_key",
+    CRYPT_KEY: "security-sdk/s_sdk_crypt_sdk",
     CANCEL_CONTENT_TYPE: "application/x-www-form-urlencoded; charset=UTF-8",
     FORM_CONTENT_TYPE: "application/x-www-form-urlencoded",
     AWEME_TYPE_NOTE: 68,
-    TOOLTIP_TITLE_MAX_LEN: 24,
     BUTTON: {
       CONTAINER: ".basePlayerContainer",
       GRID: ".basePlayerContainer xg-right-grid",
       CLASS_SAVE: "dy-saver-btn",
       OBSERVER_DEBOUNCE: 100,
-      TEXT_SAVE: "保存",
+      // 连续未命中后的自适应延迟（无播放器页面退避，2s 兜底仍会补扫）
+      OBSERVER_BACKOFF: [100, 250, 500],
+      OBSERVER_FALLBACK: 2000,
     },
     EVENTS: {
       CAPTURE_WORKS: "DY_CAPTURE_WORKS",
@@ -99,11 +104,10 @@
       IMPORT_CANDIDATE_RESULT: "DY_IMPORT_CANDIDATE_RESULT",
       BUTTON_CLICK: "DY_BUTTON_CLICK",
       CAPTURE_BROWSER_FEATURES: "DY_CAPTURE_BROWSER_FEATURES",
+      CAPTURE_FAVORITE_GUARD_REQUEST: "DY_CAPTURE_FAVORITE_GUARD_REQUEST",
+      CAPTURE_FAVORITE_GUARD_RESULT: "DY_CAPTURE_FAVORITE_GUARD_RESULT",
     },
   };
-
-  // 保存按钮 tooltip 操作提示（Mac 用 Cmd，其余用 Ctrl）
-  const SAVE_HINT = `点击->添加作品 ${/Mac/i.test(navigator.platform || "") ? "Cmd" : "Ctrl"}+点击->添加作者`;
 
   const PAGE_KEYS = new Set(["offset", "count"]);
   const SDK_INJECT_KEYS = new Set([
@@ -132,7 +136,7 @@
   // ---------- SignatureCapture ----------
   // 请求参数缓存：从页面 fetch 请求捕获各端点 query 参数，stripSdkKeys 剥签名键后供
   // ApiClient 代签请求合并（签名由页面包装器注入，捕获物不复用——预塞旧签名会让包装器
-  // 不再处理导致 403，见 docs/09）。
+  // 不再处理导致 403，见 docs/06-tab-mode.md）。
   // 端点 → 缓存键名表（键名同时是 GET_SECURITY_STATUS signatures 的字段名）
   const CAPTURE_FIELDS = [
     ["following", CONFIG.API.FOLLOWING],
@@ -223,7 +227,7 @@
     // 单一出处——EventRouter.#onFetchProfileOther 的 NO_SIGNATURE 预判与
     // ApiClient.fetchProfileOther 的实际取数共用，调整回退顺序只改这里
     profileSigSource() {
-      return this.get("profile") || this.get("following") || this.get("post") || this.get("favorite") || this.get("collection");
+      return this.profileQuery || this.followingQuery || this.postQuery || this.favoriteQuery || this.collectionQuery;
     }
 
     get(key) {
@@ -250,6 +254,58 @@
   }
   const signatureCapture = new SignatureCapture();
 
+  // ---------- GuardCapture ----------
+  // 点赞 tg 签名材料：dtrait/csrf 由页面 SDK 逐请求写入头，本地无法生成——
+  // 在 fetch/XHR 发请求前被动抓最近一次值，供 background favorite-guard 复用。
+  // dtrait 值形如 d0_<rSA密文>_<AES密文>（本次实测 840 字符）；只认 d0_ 前缀，避免抓到空/降级值。
+  class GuardCapture {
+    #dtrait = "";
+    #csrf = "";
+    #dtraitAt = 0;
+    #dtraitUrl = "";
+
+    noteHeader(name, value, url = "") {
+      const key = String(name || "").toLowerCase();
+      const val = String(value || "").trim();
+      if (!val) return;
+      // 只认抖音主站请求：dtrait 可能出现在其它子域/统计请求上，串用会与 digg 会话不匹配
+      const href = String(url || "");
+      const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(href);
+      if (absolute && !/^https?:\/\/(?:www(?:-hj)?\.)?douyin\.com(?::\d+)?(?:[/?#]|$)/i.test(href)) {
+        return;
+      }
+      if (key === "x-tt-session-dtrait" && val.startsWith("d0_")) {
+        this.#dtrait = val;
+        this.#dtraitAt = Date.now();
+        this.#dtraitUrl = String(url || "");
+      } else if (key === "x-secsdk-csrf-token") {
+        this.#csrf = val;
+      }
+    }
+
+    // 从 fetch 的 headers（Headers/数组/普通对象）与 Request 对象里补抓
+    noteHeaders(headers, url = "") {
+      if (!headers) return;
+      try {
+        const h = headers instanceof Headers ? headers : new Headers(headers);
+        this.noteHeader("x-tt-session-dtrait", h.get("x-tt-session-dtrait"), url);
+        this.noteHeader("x-secsdk-csrf-token", h.get("x-secsdk-csrf-token"), url);
+      } catch {
+        // headers 不可枚举（自定义 Headers 实现）时静默跳过
+      }
+    }
+
+    snapshot() {
+      return {
+        dtrait: this.#dtrait,
+        csrf: this.#csrf,
+        dtraitAt: this.#dtraitAt,
+        dtraitUrl: this.#dtraitUrl,
+      };
+    }
+  }
+  const guardCapture = new GuardCapture();
+
   // ---------- WorkExtractor ----------
   // 作品提取：从响应/React fiber 还原 Work 结构。
   class WorkExtractor {
@@ -258,8 +314,22 @@
       return secUid ? `https://www.douyin.com/user/${secUid}` : "";
     }
 
-    #normalizeProtocol(url) {
+    // 去掉 http: 前缀改为协议相对地址（https 原样返回）；规则同 background utils.stripHttp，此处容忍空值
+    #stripHttp(url) {
       return url && url.startsWith("http:") ? url.replace("http:", "") : url || "";
+    }
+
+    // 作者头像（详情切换器下方展示）：avatar_larger 优先，退化 medium/thumb；
+    // 原始对象可能是 { url_list } 或已压平成字符串，两种形态都容忍
+    #extractAvatar(author) {
+      const pick = (v) => (typeof v === "string" ? v : ((v && (v.url_list || v.urlList)) || [])[0] || "");
+      return this.#stripHttp(
+        pick(author.avatar_larger) ||
+        pick(author.avatarLarger) ||
+        pick(author.avatar_medium) ||
+        pick(author.avatar_thumb) ||
+        "",
+      );
     }
 
     // 与 background 侧同款：aweme_id 高 32 位 = 发布 Unix 秒（fiber 水合对象缺 create_time 的兜底推导）；
@@ -306,7 +376,7 @@
       const bitRateList = source === "fiber" ? video.bitRateList || video.bit_rate : video.bit_rate;
 
       if (!Array.isArray(bitRateList) || bitRateList.length === 0) {
-        const url = this.#normalizeProtocol(video.play_addr?.url_list?.[0] || "");
+        const url = this.#stripHttp(video.play_addr?.url_list?.[0] || "");
         return { url, expireAt: this.#urlExpireAt(url) || 0 };
       }
 
@@ -333,7 +403,7 @@
         }
         picked.sort((a, b) => (b.height || 0) - (a.height || 0));
         picked.splice(1);
-        const url = picked.length > 0 ? this.#normalizeProtocol(picked[0].url) : "";
+        const url = picked.length > 0 ? this.#stripHttp(picked[0].url) : "";
         return { url, expireAt: this.#urlExpireAt(url) || 0 };
       }
 
@@ -396,12 +466,12 @@
           }
         }
       }
-      return { url: this.#normalizeProtocol(url), expireAt };
+      return { url: this.#stripHttp(url), expireAt };
     }
 
     #extractCover(raw, firstImage = "") {
       const video = raw.video || {};
-      const platform = this.#normalizeProtocol(video.cover?.url_list?.[0] || video.coverUrlList?.[0] || "");
+      const platform = this.#stripHttp(video.cover?.url_list?.[0] || video.coverUrlList?.[0] || "");
       const isNote = (raw.awemeType || raw.aweme_type) === CONFIG.AWEME_TYPE_NOTE;
       // 图集优先平台封面（video.cover 封面档，通常远轻于首图原图档），无封面回退首图；
       // 展示侧仍由 options utils.pickCardCover 按变体档位取轻（3000 档 vs 1440 档）
@@ -422,8 +492,8 @@
         const v = img.video?.play_addr || img.video?.playAddr || {};
         const videoUrl = v.url_list?.[0] || v.urlList?.[0] || "";
         pairs.push({
-          url: this.#normalizeProtocol(imgUrl),
-          video: this.#normalizeProtocol(videoUrl),
+          url: this.#stripHttp(imgUrl),
+          video: this.#stripHttp(videoUrl),
         });
       }
       return pairs;
@@ -454,6 +524,7 @@
         nickname: String(author.nickname || author.nickName || ""),
         uid: String(author.uid || ""),
         authorHomeUrl: this.#buildAuthorHomeUrl(author),
+        authorAvatar: this.#extractAvatar(author),
         cover: this.#extractCover(raw, imagePairs[0]?.url || ""),
         video: vid.url,
         videoExpireAt: vid.expireAt || 0,
@@ -528,24 +599,25 @@
   const workExtractor = new WorkExtractor();
 
   // ---------- TaskController ----------
-  // 后台任务取消支持：跟踪当前活跃任务，DY_CANCEL_ACTIVE_TASK 时中止。
+  // 页面侧请求中断：DY_CANCEL_REQUEST 按 requestId 精确 abort（任务取消/暂停/超时）。
   class TaskController {
-    #activeTask = null;
+    #tasks = new Map(); // requestId -> abort（并发请求各自独立，互不误杀）
 
     constructor() {
-      document.addEventListener("DY_CANCEL_ACTIVE_TASK", () => this.#onCancel());
+      document.addEventListener("DY_CANCEL_REQUEST", (e) => this.#abort(e.detail?.requestId));
     }
 
-    setActiveTask(abort) {
-      this.#activeTask?.abort();
-      this.#activeTask = abort ? { abort } : null;
+    track(requestId, abort) {
+      if (abort) this.#tasks.set(String(requestId), abort);
+      else this.#tasks.delete(String(requestId));
     }
 
-    #onCancel() {
-      if (this.#activeTask) {
-        this.#activeTask.abort();
-        this.#activeTask = null;
-      }
+    #abort(requestId) {
+      const key = String(requestId);
+      const abort = this.#tasks.get(key);
+      if (!abort) return;
+      this.#tasks.delete(key);
+      abort();
     }
   }
   const taskController = new TaskController();
@@ -726,11 +798,12 @@
 
     // ===== 作者作品拉取 (tools 移植, 侧边栏用) =====
 
-    async fetchAuthorWorks(secUid, startCursor, count) {
+    async fetchAuthorWorks(secUid, startCursor, count, externalSignal) {
       const data = await this.#signedFetch(
         CONFIG.API.POST,
         { sec_user_id: secUid, max_cursor: String(startCursor || 0), count: String(count) },
         signatureCapture.postQuery,
+        { signal: externalSignal },
       );
       assertApiOk(data);
 
@@ -915,6 +988,15 @@
         const url = typeof request === "string" ? request : request?.url;
         const options = args[1] || {};
         const isInternal = options._dyInternal === true;
+        // 点赞 guard 材料：页面 SDK 把 dtrait/csrf 放在请求头，发请求前顺手记一份
+        try {
+          guardCapture.noteHeaders(options.headers, url);
+          if (request && typeof request === "object" && request.headers) {
+            guardCapture.noteHeaders(request.headers, url);
+          }
+        } catch {
+          // 热路径防御：抓头失败绝不影响页面请求
+        }
         const parsedUrl =
           !isInternal && url && typeof url === "string" && url.startsWith("http") ? workExtractor.shouldCapture(url) : null;
         return self.#origFetch.apply(this, args).then((response) => {
@@ -945,6 +1027,19 @@
         this._dyUrl = typeof url === "string" ? url : (url && url.href) || "";
         return origOpen.apply(this, arguments);
       };
+      // dtrait/csrf 由页面 SDK 通过 setRequestHeader 写入：包一层记录，形参/返回值保持原样
+      if (!window.__dyManagerXhrHeaderHooked) {
+        window.__dyManagerXhrHeaderHooked = true;
+        const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+        XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+          try {
+            guardCapture.noteHeader(name, value, this._dyUrl || "");
+          } catch {
+            // 忽略抓头异常，不影响页面请求
+          }
+          return origSetHeader.apply(this, arguments);
+        };
+      }
       const origSend = XMLHttpRequest.prototype.send;
       XMLHttpRequest.prototype.send = function () {
         const self = this;
@@ -961,7 +1056,10 @@
   // ---------- ButtonInjector ----------
   // 按钮注入 (saver 现有)：播放器右侧保存按钮 + MutationObserver 兜底。
   class ButtonInjector {
+    #observer = null;
     #observerTimer = null;
+    #fallbackTimer = null;
+    #misses = 0;
 
     constructor() {
       // 扩展重载后注入脚本可能在同一文档执行第二次：play 监听与已存推送只绑一次
@@ -1026,34 +1124,12 @@
       }
     }
 
-    #renderTips(btn) {
-      const tips = btn.querySelector(".xg-tips");
-      if (!tips) return;
-      // 状态只走角标；tooltip 标题单独更新，操作提示是弱化的固定子行
-      const title = tips.querySelector(".dy-saver-tip-title");
-      if (!title) return;
-      title.textContent =
-        btn.dataset.hovering === "1" && btn.dataset.baseTips
-          ? btn.dataset.baseTips
-          : CONFIG.BUTTON.TEXT_SAVE;
-    }
-
-    // 从按钮所在 fiber 重新取当前作品并刷新 tooltip；forceRequest=true 时发起状态请求
+    // 从按钮所在 fiber 重新取当前作品；forceRequest=true 时发起状态请求
     //（content 侧按 TTL 决定即时回包或回源）。同一按钮被 SPA 复用时按 awemeId 变化清空
-    // 旧状态，避免旧角标挂到新视频。
+    // 旧状态，避免旧角标挂到新视频。状态只走角标，按钮不提供 tooltip。
     #refreshStatus(btn, forceRequest) {
       const fullWork = this.#getFullWork(btn);
-      if (!fullWork || !fullWork.awemeId) {
-        delete btn.dataset.baseTips;
-        this.#renderTips(btn);
-        return;
-      }
-      const nickname = fullWork.nickname || "未知";
-      const title = `@${nickname}`;
-      btn.dataset.baseTips =
-        title.length > CONFIG.TOOLTIP_TITLE_MAX_LEN
-          ? title.slice(0, CONFIG.TOOLTIP_TITLE_MAX_LEN) + "…"
-          : title;
+      if (!fullWork || !fullWork.awemeId) return;
 
       if (btn.dataset.statusFor !== fullWork.awemeId) {
         btn.dataset.statusFor = fullWork.awemeId;
@@ -1066,7 +1142,6 @@
       if (forceRequest && btn.dataset.statusState !== "pending") {
         this.#requestStatus(btn, fullWork);
       }
-      this.#renderTips(btn);
     }
 
     #requestStatus(btn, fullWork) {
@@ -1171,14 +1246,13 @@
       );
     }
 
-    #createButton(className, svgContent, tooltipText) {
+    #createButton(className, svgContent) {
       const btn = document.createElement("xg-icon");
       btn.className = className;
       btn.innerHTML = `
         <div class="xgplayer-icon">
           <span role="img" class="semi-icon semi-icon-default">${svgContent}</span>
         </div>
-        <div class="xg-tips">${tooltipText}</div>
       `;
       return btn;
     }
@@ -1192,6 +1266,12 @@
           cursor: pointer;
           position: relative;
           overflow: visible;
+          width: 32px;
+          height: 32px;
+          /* xgplayer 的跨域样式对本按钮的 margin 优先级更高，这里强制对齐原生图标间距：
+             右侧贴齐按钮组边缘，与左侧满屏按钮之间保留 4px */
+          margin-left: 4px !important;
+          margin-right: 0 !important;
         }
         .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE} .semi-icon {
           display: flex;
@@ -1204,8 +1284,8 @@
           pointer-events: none;
           min-width: 14px;
           height: 14px;
-          padding: 0 3px;
-          border-radius: 7px;
+          padding: 0;
+          border-radius: 50%;
           color: #fff;
           font-size: 9px;
           line-height: 14px;
@@ -1214,47 +1294,30 @@
           z-index: 1;
         }
         .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE} .dy-saver-badge--work {
-          top: -3px;
-          right: -6px;
-          background: #16a34a;
+          top: -2px;
+          right: -4px;
+          background: #34c759;
         }
         .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE} .dy-saver-badge--author {
-          bottom: -3px;
-          right: -6px;
-          background: #2563eb;
+          bottom: -2px;
+          right: -4px;
+          background: #5856d6;
+        }
+        .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE} .dy-saver-badge--author::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          margin: auto;
+          width: 5px;
+          height: 5px;
+          border-radius: 50%;
+          background: #fff;
         }
         .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE}.is-work-saved .dy-saver-badge--work {
           display: block;
         }
         .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE}.is-author-candidate .dy-saver-badge--author {
           display: block;
-        }
-        .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE} .xg-tips {
-          left: auto;
-          right: 0;
-          transform: none;
-          /* 绝对定位默认按按钮宽度 shrink-to-fit（约 32px）；pre-line 允许 CJK 任意
-             断行后最小内容宽度只有 1 个字，必须用 max-content 撑开再交给 max-width 折行 */
-          width: max-content;
-          min-width: 180px;
-          max-width: 360px;
-          white-space: pre-line;
-          word-break: break-word;
-          line-height: 1.5;
-          text-align: left;
-        }
-        .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE} .dy-saver-tip-title {
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-        .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE} .dy-saver-tip-hint {
-          margin-top: 2px;
-          font-size: 11px;
-          line-height: 1.4;
-          font-weight: 400;
-          opacity: 0.55;
-          white-space: nowrap;
         }
       `;
       (document.head || document.documentElement).appendChild(style);
@@ -1264,40 +1327,23 @@
       const btn = this.#createButton(
         CONFIG.BUTTON.CLASS_SAVE,
         `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 40 40" width="1em" height="1em" style="font-size:32px;">
-          <path fill="currentColor" d="M26 4H6a2 2 0 0 0-2 2v20a2 2 0 0 0 2 2h20a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 22H6V6h20v20zm-4-11h-5v-5h-2v5h-5v2h5v5h2v-5h5v-2z"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="1em" height="1em"
+          style="font-size:32px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;">
+          <rect x="7" y="7" width="18" height="18" rx="4" style="fill:none"/>
+          <path d="M16 12v8M12 16h8"/>
         </svg>`,
-        CONFIG.BUTTON.TEXT_SAVE,
       );
-      // tooltip 拆成标题 + 弱化操作提示两行，提示行不参与 hover 时的标题更新
-      const tips = btn.querySelector(".xg-tips");
-      if (tips) {
-        tips.textContent = "";
-        const title = document.createElement("div");
-        title.className = "dy-saver-tip-title";
-        title.textContent = CONFIG.BUTTON.TEXT_SAVE;
-        const hint = document.createElement("div");
-        hint.className = "dy-saver-tip-hint";
-        hint.textContent = SAVE_HINT;
-        tips.append(title, hint);
-      }
       const workBadge = document.createElement("span");
       workBadge.className = "dy-saver-badge dy-saver-badge--work";
       workBadge.textContent = "✓";
       const authorBadge = document.createElement("span");
       authorBadge.className = "dy-saver-badge dy-saver-badge--author";
-      authorBadge.textContent = "候";
+      authorBadge.textContent = "";
       btn.append(workBadge, authorBadge);
 
+      // 悬停时顺带刷新一次状态角标（不提供任何 tooltip）
       btn.addEventListener("mouseenter", () => {
-        btn.dataset.hovering = "1";
         this.#refreshStatus(btn, true);
-      });
-      btn.addEventListener("mouseleave", () => {
-        btn.dataset.hovering = "0";
-        // 不能直接改 .xg-tips.textContent：会连同标题/提示两个子节点一起清掉，
-        // 导致下一次悬停只剩纯文本「保存」
-        this.#renderTips(btn);
       });
       return btn;
     }
@@ -1329,35 +1375,70 @@
     }
 
     #injectButtons() {
-      const grids = document.querySelectorAll(`${CONFIG.BUTTON.GRID}:not(:has(.${CONFIG.BUTTON.CLASS_SAVE}))`);
+      const grids = document.querySelectorAll(CONFIG.BUTTON.GRID);
+      let injected = 0;
       for (const grid of grids) {
+        // 按钮是 grid.prepend 的直接子节点：:scope > 判幂等，避免 $.has() 让选择器
+        // 放弃快路径；已注入的 grid 直接跳过
+        if (grid.querySelector(`:scope > .${CONFIG.BUTTON.CLASS_SAVE}`)) continue;
         const saveBtn = this.#createSaveButton();
         saveBtn.addEventListener("click", (e) => this.#onSaveButtonClick(saveBtn, e));
         grid.prepend(saveBtn);
         // 注入即查一次（不依赖播放状态）：视频切换由 play 事件补查，悬停再兜底；
         // 同一 awemeId 在 content 侧有 TTL 缓存，重复容器不会重复回源
         this.#refreshStatus(saveBtn, true);
+        injected++;
       }
+      return injected;
+    }
+
+    #scheduleInject() {
+      if (this.#observerTimer) return;
+      const table = CONFIG.BUTTON.OBSERVER_BACKOFF;
+      const delay = table[Math.min(this.#misses, table.length - 1)];
+      this.#observerTimer = setTimeout(() => {
+        this.#observerTimer = null;
+        const injected = this.#injectButtons();
+        this.#misses = injected > 0 ? 0 : Math.min(this.#misses + 1, table.length - 1);
+      }, delay);
+    }
+
+    #armFallback() {
+      clearTimeout(this.#fallbackTimer);
+      this.#fallbackTimer = setTimeout(() => {
+        this.#fallbackTimer = null;
+        this.#injectButtons();
+        this.#armFallback();
+      }, CONFIG.BUTTON.OBSERVER_FALLBACK);
     }
 
     start() {
       this.#injectStyles();
       this.#injectButtons();
 
-      const observer = new MutationObserver(() => {
+      this.#observer = new MutationObserver(() => {
         // 无条件防抖 + 扫描移入定时器：抖音是重 SPA，childList 批次高频到达，绝大多数
-        // 批次与注入无关，旧实现逐批做 addedNodes×子树的 querySelector 相关性扫描是
-        // 常驻主线程税。#injectButtons 的 :not(:has(...)) 幂等（已注入 grid 不再命中），
-        // 风暴期 100ms 一次 :has() 查询远低于逐批扫描。注入时机不变：真正携带 grid 的
-        // 批次必然命中防抖，按钮仍在其后 OBSERVER_DEBOUNCE 出现
-        if (this.#observerTimer) return;
-        this.#observerTimer = setTimeout(() => {
-          this.#observerTimer = null;
-          this.#injectButtons();
-        }, CONFIG.BUTTON.OBSERVER_DEBOUNCE);
+        // 批次与注入无关；扫描去 :has() 后仍按次付费，连续未命中会自适应退避到 250/500ms。
+        // 2s 兜底确保极端退避下仍能补注入。
+        this.#scheduleInject();
       });
+      this.#observer.observe(document, { subtree: true, childList: true });
+      this.#armFallback();
 
-      observer.observe(document, { subtree: true, childList: true });
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          this.#observer?.disconnect();
+          clearTimeout(this.#observerTimer);
+          this.#observerTimer = null;
+          clearTimeout(this.#fallbackTimer);
+          this.#fallbackTimer = null;
+          return;
+        }
+        this.#observer?.observe(document, { subtree: true, childList: true });
+        this.#misses = 0;
+        this.#injectButtons();
+        this.#armFallback();
+      });
     }
   }
   const buttonInjector = new ButtonInjector();
@@ -1379,24 +1460,25 @@
       document.addEventListener(CONFIG.EVENTS.SET_ONE_COLLECTION_REQUEST, (e) => this.#onSetOneCollection(e));
       document.addEventListener("DY_GET_SECURITY_STATUS_REQUEST", (e) => this.#onGetSecurityStatus(e));
       document.addEventListener("DY_REQUEST_BROWSER_FEATURES", (e) => this.#onRequestBrowserFeatures(e));
+      document.addEventListener(CONFIG.EVENTS.CAPTURE_FAVORITE_GUARD_REQUEST, (e) => this.#onCaptureFavoriteGuard(e));
     }
 
     #dispatchResult(eventName, detail) {
       document.dispatchEvent(new CustomEvent(eventName, { detail }));
     }
 
-    // 带任务控制的请求包装（setActiveTask + try/catch/finally）。
+    // 带任务控制的请求包装（按 requestId 登记 + try/catch/finally）。
     // asyncFn 接收 AbortController，成功后把 result 透传给结果事件。
     #wrapTask(requestId, eventName, asyncFn) {
       const controller = new AbortController();
-      taskController.setActiveTask(() => controller.abort());
+      taskController.track(requestId, () => controller.abort());
       return asyncFn(controller)
         .then((result) => this.#dispatchResult(eventName, { requestId, ...result }))
         .catch((e) => this.#dispatchResult(eventName, { requestId, ok: false, error: e.message }))
-        .finally(() => taskController.setActiveTask(null));
+        .finally(() => taskController.track(requestId, null));
     }
 
-    // 不带任务控制的请求包装（FETCH_DETAIL / FETCH_WORKS 不走 setActiveTask）
+    // 不带任务控制的请求包装（FETCH_DETAIL 为保存补链/侧栏取详情，不参与任务取消）
     #wrapRequest(requestId, eventName, asyncFn) {
       return asyncFn()
         .then((result) => this.#dispatchResult(eventName, { requestId, ...result }))
@@ -1407,7 +1489,9 @@
       const { requestId, awemeId } = e.detail || {};
       if (!requestId || !awemeId) return;
       this.#wrapTask(requestId, CONFIG.EVENTS.FETCH_WORK_DETAIL_RESULT, (controller) =>
-        apiClient.fetchOneDetail(awemeId, controller).then((work) => ({ work: work || null, ok: !!work })),
+        // 请求成功但详情为空（作品已删除/不可见）也回 ok:true：调用方据此区分「真失效」与
+        // 网络/解析异常（异常走 #wrapTask 的 catch，带 error）——校准分流只把前者移回收站
+        apiClient.fetchOneDetail(awemeId, controller).then((work) => ({ work: work || null, ok: true })),
       );
     }
 
@@ -1422,8 +1506,14 @@
     #onFetchWorks(e) {
       const detail = e.detail || {};
       if (!detail.requestId) return;
-      this.#wrapRequest(detail.requestId, CONFIG.EVENTS.FETCH_WORKS_PAGE_RESULT, async () => {
-        const result = await apiClient.fetchAuthorWorks(detail.secUid, detail.maxCursor || 0, detail.count);
+      // 作者作品分页也是长任务（入库翻页），必须接入任务控制才能取消/暂停在途页
+      this.#wrapTask(detail.requestId, CONFIG.EVENTS.FETCH_WORKS_PAGE_RESULT, async (controller) => {
+        const result = await apiClient.fetchAuthorWorks(
+          detail.secUid,
+          detail.maxCursor || 0,
+          detail.count,
+          controller.signal,
+        );
         return { works: result.works, hasMore: result.hasMore, maxCursor: result.maxCursor };
       });
     }
@@ -1452,8 +1542,7 @@
           uid: String(item.uid || ""),
           nickname: item.nickname || "未知",
           avatarLarger: (item.avatar_larger && item.avatar_larger.url_list && item.avatar_larger.url_list[0]) || "",
-          // 粉丝/作品数不再取自关注列表（滞后快照），字段占位为 0，仅由 profile/other 校准写入
-          followerCount: 0,
+          // 作品数不再取自关注列表（滞后快照），字段占位为 0，仅由 profile/other 校准写入
           awemeCount: 0,
           // 最近更新日期：与 background formatFollowing 同款占位，仅由校准阶段写入
           lastUpdateAt: 0,
@@ -1482,13 +1571,12 @@
         const data = await apiClient.fetchProfileOther({ secUid, uid }, controller.signal);
         assertApiOk(data);
         const user = data.user || {};
-        // 计数字段供 CALIBRATE_FOLLOWING / CALIBRATE_CANDIDATE 使用；档案字段供候选域入库
+        // 作品数供 CALIBRATE_FOLLOWING / CALIBRATE_CANDIDATE 使用；档案字段供候选域入库
         //（IMPORT_CANDIDATE）与 uid 反查（RESOLVE_USER_PROFILE）使用，扁平化抽取与
         // background 侧 #fetchProfileUser 独立分支保持一致
         return {
           ok: true,
           awemeCount: user.aweme_count || 0,
-          followerCount: user.follower_count || 0,
           nickname: user.nickname || "",
           uniqueId: user.unique_id || "",
           avatarLarger: ((user.avatar_larger && user.avatar_larger.url_list) || [])[0] || "",
@@ -1567,6 +1655,51 @@
     #onRequestBrowserFeatures(e) {
       const features = apiClient.collectBrowserFeatures();
       this.#dispatchResult("DY_CAPTURE_BROWSER_FEATURES_REFRESH", { features, requestId: e.detail?.requestId });
+    }
+
+    // 点赞 tg 签名材料：localStorage 里的 sign data/cert key + GuardCapture 最近一次 dtrait/csrf。
+    // 读取失败不抛异常，统一用 error 码回传，由 background 归一成设置页可读提示。
+    #onCaptureFavoriteGuard(e) {
+      const requestId = e.detail?.requestId;
+      if (!requestId) return;
+      let signKey = "";
+      let certKey = "";
+      let serverCertKey = "";
+      let cryptKey = "";
+      try {
+        signKey = localStorage.getItem(CONFIG.GUARD_SIGN_KEY) || "";
+      } catch {
+        signKey = "";
+      }
+      try {
+        certKey = localStorage.getItem(CONFIG.SECURITY_KEY) || "";
+      } catch {
+        certKey = "";
+      }
+      // 纯算材料：服务端证书（ECDH 对端）+ 本地 EC 密钥对（client_cert 来源）。
+      // 读取失败不影响捕获主流程，缺失时由 background 的派生路径报错。
+      try {
+        serverCertKey = localStorage.getItem(CONFIG.SERVER_CERT_KEY) || "";
+      } catch {
+        serverCertKey = "";
+      }
+      try {
+        cryptKey = localStorage.getItem(CONFIG.CRYPT_KEY) || "";
+      } catch {
+        cryptKey = "";
+      }
+      const guard = guardCapture.snapshot();
+      const error = !signKey ? "NO_SIGN_KEY" : !guard.dtrait ? "NO_DTRAIT" : "";
+      this.#dispatchResult(CONFIG.EVENTS.CAPTURE_FAVORITE_GUARD_RESULT, {
+        requestId,
+        signKey,
+        certKey,
+        serverCertKey,
+        cryptKey,
+        signAt: Date.now(),
+        ...guard,
+        error,
+      });
     }
   }
   const eventRouter = new EventRouter();

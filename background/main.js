@@ -3,6 +3,7 @@
 import { CONFIG, DOMAIN_CONFIG, utils, runtimeConfig } from "./core.js";
 import { credentials } from "./identity/credentials.js";
 import { independentClient } from "./identity/independent-client.js";
+import { favoriteGuard } from "./identity/favorite-guard.js";
 import { tabBridge } from "./identity/tab-bridge.js";
 import { worksHandlers, followingsHandlers, favoritesHandlers, collectionsHandlers, candidatesHandlers } from "./data/domain-handlers.js";
 import { reviewHandlers } from "./data/review-handlers.js";
@@ -101,10 +102,10 @@ class App {
   }
 
   // 侧边栏作品卡点赞/收藏状态切换：远端设置成功后才落库（active=true，mergeAndSave
-  // 自动补分组/时间戳并广播）或删本地（false），失败保持原状。点赞无独立模式分支，
-  // 由路由层拒绝（a_bogus 与 XHR 原型链绑定，见 docs/06）
+  // 自动补分组/时间戳并广播）或删本地（false），失败保持原状。点赞独立模式走
+  // favorite-guard（tg 签名材料 + dtrait），Tab 模式走页面 XHR。
   async #applyReaction(handlers, remote, message, sendResponse) {
-    if (!remote?.ok) return sendResponse({ ok: false, error: remote?.error || "FAILED" });
+    if (!remote?.ok) return sendResponse({ ok: false, error: remote?.error || "FAILED", hint: remote?.hint });
     if (!message.active) return handlers.delete([message.awemeId], sendResponse);
     if (!message.work || !message.work.awemeId) return sendResponse({ ok: false, error: "NO_WORK" });
     return handlers.save([message.work], sendResponse);
@@ -121,15 +122,50 @@ class App {
       // —— 作品型三域 ——
       SAVE_WORKS: (m, r) => worksHandlers.save(m.works, r),
       GET_WORKS: (m, r) => worksHandlers.get(pagingOf(m), r),
+      // 作品域主键集（导航轨「校准」用）：带具体 groupId 时只取该分组（"all" 视为整域，
+      // 走 groupId 索引）；不带则全库。getAllKeys 不物化记录，由 options 交给 SYNC_WORKS 逐条重取详情。
+      // 带 sort（saved / authorCount）+ direction + limit 时改走「按当前网格排序取前 N 条」：
+      // 校准批次选择跟随用户看到的排序（保存时间升/降、作品数升/降），而不是主键原序
+      GET_WORK_IDS: async (m, r) => {
+        if (m.sort === "saved" || m.sort === "authorCount") {
+          const limit = Number(m.limit) > 0 ? Math.floor(Number(m.limit)) : Number.MAX_SAFE_INTEGER;
+          const payload = await worksHandlers.readOrderedKeys({
+            groupId: m.groupId,
+            sort: m.sort,
+            direction: m.direction,
+            limit,
+          });
+          return r({ ok: true, ids: payload.ids, total: payload.total });
+        }
+        const scoped = m.groupId && m.groupId !== "all";
+        const ids = (
+          scoped
+            ? await worksHandlers.getAllKeysByGroup(m.groupId)
+            : await worksHandlers.getAllKeys()
+        ).map(String);
+        r({ ok: true, ids });
+      },
       GET_FAVORITES: (m, r) => favoritesHandlers.get(pagingOf(m), r),
       GET_COLLECTIONS: (m, r) => collectionsHandlers.get(pagingOf(m), r),
       DELETE_WORKS: (m, r) => worksHandlers.delete(m.awemeIds, r),
       DELETE_FAVORITES: (m, r) => favoritesHandlers.delete(m.awemeIds, r),
       DELETE_COLLECTIONS: (m, r) => collectionsHandlers.delete(m.awemeIds, r),
       MOVE_WORKS: (m, r) => worksHandlers.move(m.awemeIds, m.targetGroupId, r),
+      // 校准分流：一次事务把「通过」「失效」两组分别移到「校准通过」「稍后删除」
+      MOVE_WORKS_SPLIT: (m, r) =>
+        worksHandlers.moveSplit(
+          {
+            successIds: m.successIds,
+            successGroupId: m.successGroupId,
+            invalidIds: m.invalidIds,
+            invalidGroupId: m.invalidGroupId,
+            sourceGroupId: m.sourceGroupId,
+          },
+          r,
+        ),
       MOVE_FAVORITES: (m, r) => favoritesHandlers.move(m.awemeIds, m.targetGroupId, r),
       MOVE_COLLECTIONS: (m, r) => collectionsHandlers.move(m.awemeIds, m.targetGroupId, r),
-      // 按 id 集补拉（bulk STORE_CHANGED 收口）：域由消息指定，主键直取，不分页
+      // 按 id 集判定存在性（侧栏/详情三域批量判据）：域由消息指定，只读主键
       GET_WORKS_BY_IDS: async (m, r) => {
         const handlers = {
           [CONFIG.STORAGE_KEYS.WORKS]: worksHandlers,
@@ -154,7 +190,8 @@ class App {
 
       // —— 回顾域（只持久化批次引用）——
       GET_REVIEW: (m, r) => reviewHandlers.get(m.groupId, r),
-      SAVE_REVIEW_BATCH: (m, r) => reviewHandlers.saveBatch(m.sourceDomain, m.sourceIds, m.groupId, r),
+      SAVE_REVIEW_BATCH: (m, r) =>
+        reviewHandlers.saveBatch(m.sourceDomain, m.sourceIds, m.groupId, r, m.mode),
       DELETE_REVIEW: (m, r) => reviewHandlers.deleteBySource(m.sourceDomain, m.sourceIds, r),
       MOVE_REVIEW: (m, r) => reviewHandlers.moveBySource(m.sourceDomain, m.sourceIds, m.targetGroupId, r),
 
@@ -175,7 +212,7 @@ class App {
         ]);
         r({ ok: true, followings, candidates });
       },
-      // 按 uid 直取关注/候选作者档案（侧栏作者头跨域补头像/统计）
+      // 按 uid 直取关注/候选作者档案（侧栏作者头跨域补统计/成员资格）
       GET_AUTHOR_BY_UID: async (m, r) => {
         const uid = String(m.uid || "");
         if (!uid) return r({ error: "BAD_PARAMS" });
@@ -185,16 +222,29 @@ class App {
         ]);
         r({ ok: true, followings: following || null, candidates: candidate || null });
       },
-      // 单条记录状态（抖音标签页保存按钮角标）：主键直读，只回存在性
+      // 侧栏对账上调总数回写作者域（关注/候选两域专用）：字段级只上调补丁，不广播
+      PATCH_AUTHOR_COUNT: (m, r) => {
+        const handlers = {
+          [CONFIG.STORAGE_KEYS.FOLLOWINGS]: followingsHandlers,
+          [CONFIG.STORAGE_KEYS.CANDIDATES]: candidatesHandlers,
+        }[m.domain];
+        if (!handlers) return r({ error: "BAD_DOMAIN" });
+        return handlers.patchAuthorCount(m.uid, m.awemeCount, r);
+      },
+      // 单条记录状态（抖音标签页保存按钮角标）：只查主键，不反序列化整条 Work/作者档案
       GET_RECORD_STATUS: async (m, r) => {
         const awemeId = String(m.awemeId || "");
         const uid = String(m.uid || "");
         if (!awemeId && !uid) return r({ ok: false, error: "BAD_PARAMS" });
-        const [work, candidate] = await Promise.all([
-          awemeId ? storage.get(CONFIG.STORAGE_KEYS.WORKS, awemeId) : null,
-          uid ? storage.get(CONFIG.STORAGE_KEYS.CANDIDATES, uid) : null,
+        const [workKey, candidateKey] = await Promise.all([
+          awemeId ? storage.getKey(CONFIG.STORAGE_KEYS.WORKS, awemeId) : null,
+          uid ? storage.getKey(CONFIG.STORAGE_KEYS.CANDIDATES, uid) : null,
         ]);
-        r({ ok: true, work: { exists: !!work }, author: { uid, candidate: !!candidate } });
+        r({
+          ok: true,
+          work: { exists: workKey != null },
+          author: { uid, candidate: candidateKey != null },
+        });
       },
 
       // —— 分组管理（域感知）——
@@ -222,17 +272,21 @@ class App {
         if (taskRegistry.isBusy(m.domain)) return r({ ok: false, error: "BUSY" });
         return dataTools.reset(m.domain, r);
       },
-      GET_STATS: (m, r) => dataTools.getStats(r, m),
 
       // —— 扫描 / 校准 / 双模长任务 ——
       FETCH_FOLLOWING: (m, r) =>
         this.#byMode(() => independentTasks.fetchFollowing(m.secUid, r, m.taskId), () => scanTasks.fetchFollowing(m.secUid, r, m.taskId)),
-      CALIBRATE_FOLLOWING: (m, r) => scanTasks.calibrateOne(m.uid, m.secUid, CONFIG.STORAGE_KEYS.FOLLOWINGS, r),
-      CALIBRATE_FOLLOWINGS: (m, r) => scanTasks.calibrateAll(CONFIG.STORAGE_KEYS.FOLLOWINGS, r, m.taskId),
-      CALIBRATE_CANDIDATE: (m, r) => scanTasks.calibrateOne(m.uid, m.secUid, CONFIG.STORAGE_KEYS.CANDIDATES, r),
-      CALIBRATE_CANDIDATES: (m, r) => scanTasks.calibrateAll(CONFIG.STORAGE_KEYS.CANDIDATES, r, m.taskId),
-      // 点赞列表无独立模式分支（favorite 端点 Turing 风控，见 docs/05）
-      FETCH_FAVORITES: (m, r) => scanTasks.fetchFavorites(m.secUid, m.persist, r, m.taskId),
+      CALIBRATE_FOLLOWING: (m, r) => scanTasks.calibrateOne(m.uid, m.secUid, CONFIG.STORAGE_KEYS.FOLLOWINGS, r, m.latestCreateTime),
+      CALIBRATE_FOLLOWINGS: (m, r) => scanTasks.calibrateAll(CONFIG.STORAGE_KEYS.FOLLOWINGS, r, m.taskId, m.groupId),
+      CALIBRATE_CANDIDATE: (m, r) => scanTasks.calibrateOne(m.uid, m.secUid, CONFIG.STORAGE_KEYS.CANDIDATES, r, m.latestCreateTime),
+      CALIBRATE_CANDIDATES: (m, r) => scanTasks.calibrateAll(CONFIG.STORAGE_KEYS.CANDIDATES, r, m.taskId, m.groupId),
+      // 点赞列表双模：独立模式 sec_user_id + max_cursor 直连分页（预热学 webid），
+      // Tab 模式经页面请求；2026-12-09 实测独立扫描无 Turing（见 tests/like_test）
+      FETCH_FAVORITES: (m, r) =>
+        this.#byMode(
+          () => independentTasks.fetchFavorites(m.secUid, m.persist, r, m.taskId),
+          () => scanTasks.fetchFavorites(m.secUid, m.persist, r, m.taskId),
+        ),
       FETCH_COLLECTION: (m, r) =>
         this.#byMode(() => independentTasks.fetchCollection(m.persist, r, m.taskId), () => scanTasks.fetchCollection(m.persist, r, m.taskId)),
       SYNC_WORKS: (m, r) =>
@@ -249,12 +303,15 @@ class App {
         this.#byMode(() => independentTasks.importUserWorks(m.secUid, r, m.taskId), () => scanTasks.importUserWorks(m.secUid, r, m.taskId)),
       IMPORT_CANDIDATE: (m, r) => scanTasks.importCandidate(m.secUid, r),
       RESOLVE_USER_PROFILE: (m, r) => scanTasks.resolveUserProfile(m.uid, r),
+      RESOLVE_PROFILE_BY_UNIQUE_ID: (m, r) => scanTasks.resolveProfileByUniqueId(m.uniqueId, r),
       RESOLVE_AUTHOR_STATS: (m, r) => scanTasks.resolveAuthorStats(m.secUid, r),
-      // 点赞取消无独立模式分支（a_bogus 与 XHR 原型链深度绑定，见 docs/06）
-      CANCEL_FAVORITES: async (m, r) => {
-        if (await independentClient.loadMode()) return r({ ok: false, error: "UNSUPPORTED_INDEPENDENT" });
-        return scanTasks.runCancelBatch(m.awemeIds, "CANCEL_ONE_FAVORITES", m.domain, r, m.taskId);
-      },
+      // 点赞取消：独立模式走 tg 签名材料（favorite-guard）+ dtrait 直连 digg；
+      // Tab 模式仍走页面 XHR（a_bogus 与 XHR 原型链深度绑定，见 docs/06-tab-mode.md）
+      CANCEL_FAVORITES: (m, r) =>
+        this.#byMode(
+          () => independentTasks.cancelFavorites(m.awemeIds, m.domain, r, m.taskId),
+          () => scanTasks.runCancelBatch(m.awemeIds, "CANCEL_ONE_FAVORITES", m.domain, r, m.taskId),
+        ),
       CANCEL_COLLECTION: (m, r) =>
         this.#byMode(
           () => independentTasks.cancel(m.awemeIds, m.domain, r, m.taskId),
@@ -264,8 +321,10 @@ class App {
       // —— 侧栏单条反应：远端成功后落库/删本地，失败保持原状 ——
       SET_FAVORITES: async (m, r) => {
         if (!m.awemeId) return r({ ok: false, error: "EMPTY" });
-        if (await independentClient.loadMode()) return r({ ok: false, error: "UNSUPPORTED_INDEPENDENT" });
-        const remote = await tabBridge.sendAsync("SET_ONE_FAVORITES", this.#reactionMessage(m));
+        const im = await independentClient.loadMode();
+        const remote = im
+          ? await independentTasks.setFavorite(m.awemeId, m.active === true)
+          : await tabBridge.sendAsync("SET_ONE_FAVORITES", this.#reactionMessage(m));
         await this.#applyReaction(favoritesHandlers, remote, m, r);
       },
       SET_COLLECTION: async (m, r) => {
@@ -291,6 +350,8 @@ class App {
       GET_COOKIE_INFO: (m, r) => credentials.getCookieInfo(r),
       GET_BROWSER_FEATURES: (m, r) => credentials.getBrowserFeatures(r),
       GET_CACHE_TIMES: (m, r) => credentials.getCacheTimes(r),
+      GET_FAVORITE_GUARD: (m, r) => favoriteGuard.getInfo(r),
+      REFRESH_FAVORITE_GUARD: (m, r) => favoriteGuard.refresh(r),
       RESOLVE_SEC_UID: async (m, r) => {
         const secUid = await independentClient.resolveSelfSecUid();
         r({ ok: !!secUid, secUid });
@@ -299,16 +360,9 @@ class App {
       REFRESH_WEBID: (m, r) => credentials.refreshWebId(r),
       REFRESH_BROWSER_FEATURES: (m, r) => credentials.refreshBrowserFeatures(r),
       REFRESH_COOKIE: (m, r) => credentials.refreshCookie(r),
-      CANCEL_TASK: (m, r) => {
-        const task = taskRegistry.get(m.taskId);
-        const ok = taskRegistry.cancel(m.taskId);
-        // 仅取消「正在执行循环体」的 Tab 任务时转发页面侧中断（queued/paused 无在途请求）；
-        // 页面侧中断无 taskId，多任务并存会误杀，故保持单一 active
-        if (ok && task && task.mode === "tab" && task.status === "running") {
-          tabBridge.cancelActiveTask(() => {});
-        }
-        r({ ok });
-      },
+      // 长任务唯一取消入口；在途请求由 TaskRegistry 的请求令牌直接 abort：
+      // Tab 侧经 tabBridge 按 requestId 精确中断对应标签页，排队票据由 signal 从 RequestGate 摘除
+      CANCEL_TASK: (m, r) => r({ ok: taskRegistry.cancel(m.taskId) }),
       PAUSE_TASK: (m, r) => r({ ok: taskRegistry.pause(m.taskId) }),
       RESUME_TASK: (m, r) => r({ ok: taskRegistry.resume(m.taskId) }),
       GET_TASK_STATE: (m, r) => {
@@ -316,8 +370,6 @@ class App {
         // 域级闸门走 taskRegistry.isBusy 直查）
         r({ tasks: taskRegistry.snapshot() });
       },
-      // 长任务只认 CANCEL_TASK；页面侧中断由其转发（tabBridge.cancelActiveTask），
-      // SW 路由不再处理 CANCEL_ACTIVE_TASK——options 侧发送点已随 B6 迁移移除
       RELOAD_CONFIG: async (m, r) => {
         await runtimeConfig.reload();
         r({ ok: true });

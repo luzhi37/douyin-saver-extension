@@ -1,8 +1,9 @@
 // ---------- SelectMenu ----------
 // 自绘下拉（.sb-scope）统一交互：鼠标 + 键盘 + ARIA。
-// 搜索栏（类型/排序/关注排序）与顶栏回顾来源下拉同构复用；DOM 由 options.html 提供。
+// 搜索栏/顶栏下拉 DOM 由 options.html 提供；动态宿主先落选项再实例化。
 const FOCUS_CLASS = "is-focus";
 const HIDDEN_CLASS = "hidden";
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 export class SelectMenu {
   #el;
@@ -13,6 +14,8 @@ export class SelectMenu {
   #onSelect;
   #activeIndex = 0;
   #isOpen = false;
+  #onClickHandler = (e) => this.#onClick(e);
+  #onKeydownHandler = (e) => this.#onKeydown(e);
   #onDocumentClick = (e) => {
     if (this.#isOpen && !this.#el.contains(e.target)) this.close();
   };
@@ -23,13 +26,16 @@ export class SelectMenu {
     this.#valueEl = el?.querySelector(".sb-scope-value") || null;
     this.#options = el ? Array.from(el.querySelectorAll(".sb-scope-option")) : [];
     this.#optionAttr = optionAttr;
+    // onSelect 可选：本类对外复用，允许只读展示实例不传回调
     this.#onSelect = typeof onSelect === "function" ? onSelect : () => {};
     if (!this.#menu || this.#options.length === 0) return;
 
+    this.#mountCheckIcons();
     this.#initA11y();
     this.#bindEvents();
     this.#isOpen = !this.#menu.classList.contains(HIDDEN_CLASS);
     this.#el.setAttribute("aria-expanded", String(this.#isOpen));
+    this.#el.classList.toggle("is-open", this.#isOpen);
   }
 
   // 按选项属性值同步文案/激活态/aria-selected；值失配时只回退文案
@@ -57,6 +63,7 @@ export class SelectMenu {
     if (this.#isOpen) return;
     this.#isOpen = true;
     this.#menu.classList.remove(HIDDEN_CLASS);
+    this.#el.classList.add("is-open");
     this.#el.setAttribute("aria-expanded", "true");
     const active = this.#options.findIndex(
       (opt) => opt.classList.contains("active") && !opt.classList.contains(HIDDEN_CLASS),
@@ -74,6 +81,7 @@ export class SelectMenu {
     }
     this.#isOpen = false;
     this.#menu.classList.add(HIDDEN_CLASS);
+    this.#el.classList.remove("is-open");
     this.#el.setAttribute("aria-expanded", "false");
     this.#el.removeAttribute("aria-activedescendant");
     this.#options.forEach((opt) => opt.classList.remove(FOCUS_CLASS));
@@ -83,6 +91,21 @@ export class SelectMenu {
   toggle() {
     if (this.#isOpen) this.close();
     else this.open();
+  }
+
+  // 选中勾选走 sprite 图标，不用字体 ✓（字形随字体漂移、贴边且不可控）；
+  // 图标无文本节点，valueEl 读取的 option.textContent 仍是纯文案
+  #mountCheckIcons() {
+    this.#options.forEach((opt) => {
+      if (opt.querySelector(".sb-scope-check")) return;
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("class", "sb-scope-check");
+      svg.setAttribute("aria-hidden", "true");
+      const use = document.createElementNS(SVG_NS, "use");
+      use.setAttribute("href", "#icon-check");
+      svg.appendChild(use);
+      opt.appendChild(svg);
+    });
   }
 
   #initA11y() {
@@ -106,8 +129,8 @@ export class SelectMenu {
   }
 
   #bindEvents() {
-    this.#el.addEventListener("click", (e) => this.#onClick(e));
-    this.#el.addEventListener("keydown", (e) => this.#onKeydown(e));
+    this.#el.addEventListener("click", this.#onClickHandler);
+    this.#el.addEventListener("keydown", this.#onKeydownHandler);
     document.addEventListener("click", this.#onDocumentClick);
   }
 

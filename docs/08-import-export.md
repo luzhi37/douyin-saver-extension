@@ -1,0 +1,151 @@
+# 08 · 导入与导出
+
+## 1. 文件格式
+
+`schemaVersion: 2`，**只认 2**。v1 的 `likes` / `favorites` 键位已废弃，旧文件返回 `IMPORT_SCHEMA_UNSUPPORTED`。
+
+```json
+{
+  "schemaVersion": 2,
+  "domain": "works",
+  "exportedAt": "2026-12-10T08:00:00.000Z",
+  "works": [
+    {
+      "awemeId": "...",
+      "type": "video",
+      "nickname": "...",
+      "uid": "...",
+      "...": "完整记录字段"
+    }
+  ],
+  "groups": [
+    { "id": "all", "name": "全部", "fixed": true },
+    { "id": "uncategorized", "name": "未分组", "fixed": true },
+    { "id": "custom_...", "name": "自定义", "order": 2 }
+  ]
+}
+```
+
+记录数组的键由 `itemKey` 决定：
+
+| 域 | itemKey |
+|---|---|
+| works | `works` |
+| favorites | `favorites` |
+| collections | `collections` |
+| followings | `followings` |
+| candidates | `candidates` |
+
+回顾域不参与导入导出。
+
+## 2. 导出
+
+### 2.1 会话式分块
+
+单条 `chrome.runtime` 消息硬上限 64MiB。导出不在 SW 里拼完整文本：
+
+1. `EXPORT_DATA { domain }` 建立会话：`getAllKeys` 取主键快照、读分组，返回 `{ exportId, total, header, footer }`。
+2. options 顺序调 `EXPORT_CHUNK { exportId, offset }`，每块返回 `{ text, next, done }`。
+3. options 把 `header + 各块 + footer` 顺序拼成 Blob 下载；不解析、不 `JSON.stringify`。
+
+约束：
+
+- 会话 5 分钟滑动过期（`TRANSFER_SESSION_TTL`），过期返回 `EXPORT_SESSION_EXPIRED`。
+- 每块按 `EXPORT_BATCH_KEYS = 500` 逐批 `getBatch`，累计到 `EXPORT_CHUNK_CHARS = 8Mi` 字符即停。
+- 快照后已被删除的键跳过，但游标仍按键序号推进。
+- 首个非空块由 `emitted` 判定是否加前导逗号——快照头部键可能全被删除。
+- 文件与 `JSON.stringify(obj, null, 2)` 逐字节一致，同版文件可互导。
+
+### 2.2 导出是只读操作
+
+导出不登记任务、不参与 `BUSY`、不广播 `STORE_CHANGED`。管理页把导出显示为本地任务只是为了展示传输进度。
+
+## 3. 导入
+
+### 3.1 小文件
+
+`IMPORT_DATA { domain, text, taskId? }`：
+
+- 解析、schema 校验、域校验、空数据校验都在 background 完成。
+- 作者域（关注/候选）同步合并，直接返回计数。
+- 作品型三域登记 `importData` 任务，**先 ack 再落库**；进度/终态走任务坞。
+
+### 3.2 大文件分块上行
+
+文件字符数 > `IMPORT_TRANSFER_THRESHOLD = 16Mi`：
+
+1. options 用 `FileReader` 按 `IMPORT_TRANSFER_CHUNK = 8Mi` 字符切片，逐块发送 `{ domain, taskId?, transfer: { id, total, seq, text } }`。
+2. background 按 `id` 建缓冲；`seq = 0` 初始化；重复块忽略。
+3. 收齐后拼回全文，交给同一条 `import()` 路径；解析、对账、分块落库全部不变。
+4. 缓冲 5 分钟过期，返回 `IMPORT_TRANSFER_EXPIRED`；每块都过 `BUSY` 守卫，中途同域起任务会让后续块失败，options 中止并清缓冲。
+
+### 3.3 校验与错误
+
+| 错误 | 含义 |
+|---|---|
+| `IMPORT_PARSE_FAILED` | JSON 解析失败 |
+| `IMPORT_SCHEMA_UNSUPPORTED` | 不是 `schemaVersion: 2` |
+| `IMPORT_DOMAIN_MISMATCH` | 文件 `domain` 与当前导入域不一致 |
+| `IMPORT_EMPTY` | 该域记录数组为空 |
+| `IMPORT_TRANSFER_EXPIRED` | 分块缓冲过期 |
+| `BUSY` | 同域有任务在跑 |
+| `QUEUE_FULL` | 任务队列已满（8） |
+
+跨域备份不允许“靠 itemKey 撞名”落库；`domain` 必须严格匹配。
+
+## 4. 分组对账
+
+导入的分组以本地为权威，文件只提供 id/名称映射与新组：
+
+1. 本地分组先经 `normalizeGroups` 还原 `order` 序（IDB `getAll` 是主键序，直接用会让自定义分组按 UUID 字典序重排）。
+2. 固定分组（all / uncategorized）不参与对账。
+3. 文件组 id 已存在 → 直接映射。
+4. id 不存在但名称已存在 → 映射到本地同名组（避免“同名两组”）。
+5. 都不存在 → 追加新组，`order` 排在所有既有分组之后。
+6. 记录的分组 id 无法映射 → 回落默认组，并**丢弃 `groupUpdatedAt`**；否则一条指向不存在分组的记录会以新时间戳把本地记录从用户分组拽回默认组。
+
+## 5. 合并语义
+
+作品型三域：`mergeAndSave(..., { source:"import", fileAt })`。
+
+- 内容按 `updatedAt` 取较新；本地有戳、文件无戳 → 本地；本地无戳、文件有戳 → 文件；双方无戳 → 来值优先。
+- 文件记录缺 `updatedAt` 时用 `exportedAt` 兜底。
+- `savedAt` 恒本地优先：导入不会把已有记录顶到列表最前。
+- 分组只有文件 `groupUpdatedAt` 严格更新时才接管。
+- 播放链接长效优先，导入的短效 CDN 链不会覆盖本地长效链。
+
+作者域：`mergeAndSaveAuthors(..., { source:"import", fileAt, lost })`。
+
+- `awemeCount` / `lastUpdateAt` 为 0 时保留旧值。
+- 关注域导入 `lost:true` 会计算 `lostUids`；候选域 `lost:false`，不产生“已取关/已删除”结论。
+- 响应不携带逐条 `written/addedIds`，避免万级记录回传克隆。
+
+## 6. 任务与进度
+
+作品型三域导入登记 `importData`：
+
+- 先校验（解析/域/空数据/队列），全部通过才登记任务；校验失败不产生任务坞行。
+- `start` 前重查 `isBusy(domain)`，收窄解析期间同域任务入队的竞态。
+- 逐块 `mergeAndSave`，块大小 `importChunkSize`（默认 500），块边界即 checkpoint，每块自提交，暂停无需 flush。
+- 进度：`processed / total / added / updated / invalid`。
+- 终态：`STORE_CHANGED`（裸 bulk）先于 `TASK_DONE`；`added + updated > 0` 才广播。
+- 取消：保留已写入块，终态 `cancelled`，任务坞显示 PARTIAL。
+- 异常：必须 `finish`，否则 RUNNING 泄漏会永久卡死 `isBusy`。
+
+## 7. 重置
+
+`RESET_DOMAIN { domain }`：
+
+- 清空该域数据表。
+- 分组重置为默认两组，`resetCounts:true`，分组计数归零。
+- 作者计数表在同一事务清空。
+- 不触碰其它五域。
+
+## 8. 不变量
+
+1. 只接受 `schemaVersion: 2`，不写向后兼容分支。
+2. 导入域必须与文件 `domain` 一致。
+3. 解析/校验在 background；options 不解析大文件。
+4. 超过 16Mi 字符必须分块，单块 ≤ 8Mi 字符，避免 64MiB 消息上限。
+5. 导入不改变已有记录的 `savedAt`；分组只由 `groupUpdatedAt` 决定。
+6. 任务登记后任何路径都必须 `finish`，且 `STORE_CHANGED` 先于 `TASK_DONE`。

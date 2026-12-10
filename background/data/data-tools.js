@@ -9,7 +9,7 @@ import { taskRegistry } from "../tasks/task-registry.js";
 // 导入导出 / 重置 / 统计（域感知）
 class DataTools {
   // 导出会话：exportId -> { domain, keys, emitted, createdAt }。内存态不跨 SW 恢复，
-  // 惰性 TTL（对齐 credentials.getClockSkew 惯例，SW 无 setTimeout 清扫器），过期在访问点判定
+  // 惰性 TTL（对齐 credentials 参与内存镜像的惰性访问惯例，SW 无 setTimeout 清扫器），过期在访问点判定
   #exportSessions = new Map();
   // 导入分块缓冲：transferId -> { domain, parts, received, total, createdAt }（内存态，同上）
   #importBuffers = new Map();
@@ -60,10 +60,21 @@ class DataTools {
         data = JSON.parse(text);
       } catch (_err) {
         return sendResponse({ ok: false, error: "IMPORT_PARSE_FAILED" });
+      } finally {
+        text = null; // 对象树已建好，及时释放完整文本引用
+      }
+      // 只认现行 schemaVersion 2：v1 的 favorites=收藏、likes=点赞键位已废弃，
+      // 若按 itemKey 撞名放行，旧收藏备份会被静默导入点赞域
+      if (data?.schemaVersion !== 2) {
+        return sendResponse({ ok: false, error: "IMPORT_SCHEMA_UNSUPPORTED" });
+      }
+      // 文件 domain 必须与当前导入域一致：仅靠 itemKey 撞名放行会让跨域备份静默落到错误域
+      if (data.domain !== domain) {
+        return sendResponse({ ok: false, error: "IMPORT_DOMAIN_MISMATCH" });
       }
       const items = domainStore.extractImportItems(data, domain);
       if (items.length === 0) {
-        // 原 options 侧 isDomainData 前置校验职责移入：非该域数据/空数组统一报空
+        // 非该域数据/空数组统一报空（域格式前置校验职责在 background）
         return sendResponse({ ok: false, error: "IMPORT_EMPTY" });
       }
       // reconcileImportGroups 内部对缺组/空组静默返回，此处不再重复判型
@@ -75,12 +86,26 @@ class DataTools {
       const currentGroups = groupsList.length ? groupsList : def;
       const validGroupIds = new Set(currentGroups.map((g) => g.id));
       for (const item of items) {
-        if (!validGroupIds.has(item.groupId)) item.groupId = CONFIG.GROUPS.DEFAULT_ID;
+        if (!validGroupIds.has(item.groupId)) {
+          // 分组 id 无法映射时回落默认组，同时丢弃整理戳——否则一条「指向不存在分组」的
+          // 文件记录会以新时间戳把本地记录从用户分组拽回默认组
+          item.groupId = CONFIG.GROUPS.DEFAULT_ID;
+          if (item.groupUpdatedAt) item.groupUpdatedAt = 0;
+        }
       }
 
+      // 文件导出时刻（ISO）：记录自身带 updatedAt 时以记录为准；旧格式备份（记录无戳）
+      // 以文件时间兜底，避免「无戳=永久最旧」被本地无条件压制
+      const fileAt = Date.parse(data.exportedAt) || 0;
       if (CONFIG.AUTHOR_RECORD_DOMAINS.includes(domain)) {
-        const result = await domainStore.mergeAndSaveAuthors(domain, items);
-        sendResponse({ ok: true, ...result });
+        const result = await domainStore.mergeAndSaveAuthors(domain, items, {
+          source: "import",
+          fileAt,
+          lost: domain !== CONFIG.STORAGE_KEYS.CANDIDATES,
+        });
+        // 作者域导入响应不携带逐条 written/addedIds：万级导入会把整批记录再 clone 回 options
+        const { written, addedIds, ...counts } = result;
+        sendResponse({ ok: true, ...counts });
         return;
       }
       // 作品型三域：登记任务坞（importData）——分块落库是长循环，暂停/取消/队列互斥
@@ -90,7 +115,7 @@ class DataTools {
       const task = taskRegistry.start({ taskId, kind: "importData", mode: "independent", domain, total: 0 });
       if (!task) return sendResponse({ ok: false, error: "QUEUE_FULL" });
       const requestId = task.taskId;
-      // 先 ack 再落库：传输/解析阶段由维护弹窗承载，落库的进度/终态/刷新移交任务坞
+      // 先 ack 再落库：传输/解析阶段由设置弹窗的数据管理页备份区承载，落库的进度/终态/刷新移交任务坞
       //（TASK_PROGRESS / TASK_DONE / STORE_CHANGED），响应不再携带导入计数
       sendResponse({ ok: true, taskId: requestId });
       const invalid = items.filter((w) => !w || !w[DOMAIN_CONFIG[domain].idField]).length;
@@ -107,7 +132,10 @@ class DataTools {
         for (let i = 0; i < total; i += CONFIG.IMPORT_CHUNK) {
           await taskRegistry.checkpoint(requestId);
           if (taskRegistry.isCancelled(requestId)) break;
-          const result = await domainStore.mergeAndSave(domain, items.slice(i, i + CONFIG.IMPORT_CHUNK));
+          const result = await domainStore.mergeAndSave(domain, items.slice(i, i + CONFIG.IMPORT_CHUNK), {
+            source: "import",
+            fileAt,
+          });
           added += result.added;
           updated += result.updated;
           processed = Math.min(i + CONFIG.IMPORT_CHUNK, total);
@@ -118,8 +146,8 @@ class DataTools {
           });
         }
         const cancelled = taskRegistry.isCancelled(requestId);
-        // 导入可触及整域：裸 bulk 广播（不带 changedIds）走 options 整域重载兜底——十万级
-        // id 集补拉反而劣化；TASK_DONE 必须在其后发（终态收口时数据已可见）
+        // 导入可触及整域：裸 bulk 广播走 options 整域重载兜底——十万级记录走消息通道
+        // 反而劣化；TASK_DONE 必须在其后发（终态收口时数据已可见）
         if (added + updated > 0) utils.sendMessageSafe({ type: "STORE_CHANGED", domain });
         taskRegistry.finish(requestId, { status: cancelled ? "cancelled" : "done" });
         utils.emitTaskDone(requestId, {
@@ -146,7 +174,7 @@ class DataTools {
   // 单条 chrome.runtime 消息硬上限 64MiB，整域序列化文本必须分块传输：EXPORT_DATA 只建
   // 会话（getAllKeys 键快照 + header/footer 文本），EXPORT_CHUNK 按偏移逐块拉记录文本，
   // options 只顺序拼接三段文本成 Blob 下载——格式知识全部留在 SW，options 不解析不 stringify。
-  // 文件与旧版 JSON.stringify(…, null, 2) 输出逐字节一致（schemaVersion 2，新旧互导兼容）
+  // 文件与旧版 JSON.stringify(…, null, 2) 输出逐字节一致（schemaVersion 2，同版文件可互导）
   async exportStart(domain, sendResponse) {
     const cfg = DOMAIN_CONFIG[domain];
     const keys = await storage.getAllKeys(cfg.storeName);
@@ -245,13 +273,18 @@ class DataTools {
     }
     if (buf.received < buf.total) return sendResponse({ ok: true, received: buf.received });
     this.#importBuffers.delete(t.id);
-    return this.import(buf.parts.join(""), buf.domain, sendResponse, msg.taskId);
+    const text = buf.parts.join("");
+    buf.parts.length = 0; // 释放分块数组引用；text 继续传给 import
+    return this.import(text, buf.domain, sendResponse, msg.taskId);
   }
 
   #sweepImportBuffers() {
     const now = Date.now();
     for (const [id, b] of this.#importBuffers) {
-      if (now - b.createdAt > CONFIG.TRANSFER_SESSION_TTL) this.#importBuffers.delete(id);
+      if (now - b.createdAt > CONFIG.TRANSFER_SESSION_TTL) {
+        b.parts.length = 0;
+        this.#importBuffers.delete(id);
+      }
     }
   }
 
@@ -260,16 +293,6 @@ class DataTools {
     await storage.clear(cfg.storeName);
     await storage.putGroups(cfg.groupsName, cfg.defaultGroups, { resetCounts: true });
     sendResponse({ ok: true });
-  }
-
-  // msg.bytesOnly → 只回存储占用字节（存储指示器独立刷新用）；缺省视为非法请求。
-  // 域分组计数已由 GET_DOMAIN_GROUPS 承接（读 *_groups 小表），此处不再提供按域统计
-  async getStats(sendResponse, msg) {
-    if (!msg.bytesOnly) {
-      sendResponse({ ok: false, error: "BAD_PARAMS" });
-      return;
-    }
-    sendResponse({ ok: true, stats: { bytes: (await storage.estimate()).usage } });
   }
 }
 const dataTools = new DataTools();
