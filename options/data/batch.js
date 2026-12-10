@@ -60,30 +60,6 @@ class Batch {
     card?.classList.add("range-anchor");
   }
 
-  // ---------- 临时诊断：Shift 连选「预期几十、实得 1000+」定位探针 ----------
-  // 环形缓冲挂在 window.__selTrail，控制台可直接 dump；每次点击/区间应用都记录，
-  // 大区间（>300）追加锚点/目标在快照中的出现次数、锚点卡 DOM 实况等判据
-  #selTrail = [];
-  #selLog(entry) {
-    entry.t = Date.now();
-    this.#selTrail.push(entry);
-    if (this.#selTrail.length > 60) this.#selTrail.shift();
-    window.__selTrail = this.#selTrail;
-    console.debug("[DDM-SEL]", entry.op, JSON.stringify(entry));
-  }
-  // 快照内某 id 的出现次数（>1 即快照含重复条目，区间扫描会锚到首个）
-  static #countInView(view, idKey, id) {
-    let n = 0;
-    let first = -1;
-    for (let i = 0; i < view.length; i++) {
-      if (view[i][idKey] === id) {
-        if (first === -1) first = i;
-        n++;
-      }
-    }
-    return { n, first };
-  }
-
   toggleSelect(id) {
     if (state.selectedIds.has(id)) {
       state.selectedIds.delete(id);
@@ -297,13 +273,6 @@ class Batch {
   // 历史实现每次 Shift 后把锚点改写成落点、且区间只做并集——锚点会被一路带跑，
   // 区间只增不减、无法收缩，是「预期 100 却选中 1000+」的根因。
   toggleBatchSelect(id, checkboxEl, shift = false) {
-    this.#selLog({
-      op: "click", shift, id,
-      anchorBefore: this.#lastSelectedId,
-      selBefore: state.selectedIds.size,
-      hasCheckbox: Boolean(checkboxEl),
-      scrollTop: Math.round(dom.mainGrid.scrollTop),
-    });
     if (shift && this.#lastSelectedId !== null && this.#lastSelectedId !== id) {
       this.#applyRange(this.#lastSelectedId, id);
       this.syncSelectionUI();
@@ -315,7 +284,6 @@ class Batch {
     this.#rangeIds = null;
     this.#syncAnchorDom();
     this.syncSelectionUI();
-    this.#selLog({ op: "anchor-set", id, selected, selAfter: state.selectedIds.size });
   }
 
   // 选区与 Shift 锚点一并复位的统一入口（视图上下文切换/结果集重定义共用；批量模式
@@ -325,7 +293,6 @@ class Batch {
   // 不可见的旧卡跨到任意位置、圈出视口外的大段区间（「勾选两点间、移动的却是别的卡」
   // 的根因之一，见 docs/07-options-ui.md「批量」）
   resetSelection() {
-    this.#selLog({ op: "reset", selBefore: state.selectedIds.size, anchorBefore: this.#lastSelectedId });
     state.selectedIds.clear();
     this.#resetAnchor();
     dom.mainContainer
@@ -354,25 +321,15 @@ class Batch {
       if (b === -1 && id === toId) b = i;
     }
     // 目标不在当前视图：保持现状（不改动上一次区间，避免误删）
-    if (b === -1) {
-      this.#selLog({ op: "range-skip", fromId, toId, a, viewLen: view.length, rendered: rendered !== null });
-      return null;
-    }
-    const start = a === -1 ? b : Math.min(a, b);
-    const end = a === -1 ? b : Math.max(a, b);
-    const viewRangeSize = end - start + 1;
+    if (b === -1) return null;
     // 锚点/目标都挂载在活动窗口内：以 DOM 槽位顺序取 id，不依赖快照下标。
     // 目标在窗口外/锚点失效时仍走快照（快照是唯一可跨屏取数的来源）。
     let ids = null;
-    let domFrom = -1;
-    let domTo = -1;
-    let slotDelta = 0;
     if (a !== -1 && typeof grid.mountedItemKeys === "function") {
       const mounted = grid.mountedItemKeys();
-      domFrom = mounted.indexOf(String(fromId));
-      domTo = mounted.indexOf(String(toId));
+      const domFrom = mounted.indexOf(String(fromId));
+      const domTo = mounted.indexOf(String(toId));
       if (domFrom !== -1 && domTo !== -1) {
-        slotDelta = domTo - domFrom;
         const [lo, hi] = domFrom < domTo ? [domFrom, domTo] : [domTo, domFrom];
         ids = [];
         for (let i = lo; i <= hi; i++) {
@@ -385,15 +342,7 @@ class Batch {
         if (!ids.length) ids = null;
       }
     }
-    return {
-      fromId, toId, isWorkRecord, view, idKey, a, b, start, end,
-      rangeSize: ids ? ids.length : viewRangeSize,
-      viewRangeSize,
-      ids,
-      source: ids ? "dom" : "view",
-      domFrom, domTo, slotDelta,
-      rendered: rendered !== null,
-    };
+    return { fromId, toId, isWorkRecord, view, idKey, a, b, ids };
   }
 
   // 区间应用：把区间内的条目置为选中。区间是**替换**语义：先撤销上一次区间新增的
@@ -406,8 +355,6 @@ class Batch {
 
   #commitRange(range) {
     const { isWorkRecord, view, idKey, a, b } = range;
-    const sizeBefore = state.selectedIds.size;
-    const rolledBack = this.#rangeIds ? this.#rangeIds.size : 0;
     if (this.#rangeIds) {
       for (const id of this.#rangeIds) state.selectedIds.delete(id);
       this.#rangeIds = null;
@@ -418,7 +365,6 @@ class Batch {
       state.selectedIds.add(range.toId);
       this.#lastSelectedId = range.toId;
       this.#syncAnchorDom();
-      this.#selLog({ op: "range-anchor-miss", fromId: range.fromId, toId: range.toId, b, viewLen: view.length, rolledBack });
     } else {
       const added = new Set();
       if (range.ids) {
@@ -435,51 +381,6 @@ class Batch {
         }
       }
       this.#rangeIds = added;
-      const entry = {
-        op: "range", a, b, rangeSize: range.rangeSize, viewRangeSize: range.viewRangeSize,
-        source: range.source, domFrom: range.domFrom, domTo: range.domTo, slotDelta: range.slotDelta,
-        added: added.size, rolledBack, sizeBefore, sizeAfter: state.selectedIds.size,
-        viewLen: view.length, rendered: range.rendered,
-        scrollTop: Math.round(dom.mainGrid.scrollTop),
-      };
-      // 快照与挂载卡顺序不一致的现场（以 DOM 为准后 rangeSize 可能远小于 viewRangeSize）：
-      // 这是「点击相邻卡却圈出大段」的直接判据，必须留证。
-      if (range.ids && (Math.abs(range.slotDelta) !== Math.abs(b - a) || range.rangeSize !== range.viewRangeSize)) {
-        console.warn("[DDM-SEL] DOM/VIEW RANGE MISMATCH", JSON.stringify(entry));
-      }
-      if (range.rangeSize > 300) {
-        // 大区间现场：锚点/目标在快照中的出现次数与首现下标（重复条目判据）、
-        // 两卡在 DOM 窗口内的槽位差（应与 b−a 相等；不等=快照与 DOM 错位）、
-        // 锚点/目标相对滚动口的纵向位置（判断锚点是否只是「挂载但滚出视野」）
-        const fromInfo = Batch.#countInView(view, idKey, range.fromId);
-        const toInfo = Batch.#countInView(view, idKey, range.toId);
-        const attr = isWorkRecord ? "aweme-id" : "uid";
-        const anchorCard = dom.mainContainer.querySelector(`[data-${attr}="${CSS.escape(String(range.fromId))}"]`);
-        const targetCard = dom.mainContainer.querySelector(`[data-${attr}="${CSS.escape(String(range.toId))}"]`);
-        const children = dom.mainContainer.children;
-        const anchorSlot = anchorCard ? Array.prototype.indexOf.call(children, anchorCard) : -1;
-        const targetSlot = targetCard ? Array.prototype.indexOf.call(children, targetCard) : -1;
-        const gridRect = dom.mainGrid.getBoundingClientRect();
-        Object.assign(entry, {
-          fromCount: fromInfo.n, fromFirst: fromInfo.first,
-          toCount: toInfo.n, toFirst: toInfo.first,
-          anchorCardMounted: Boolean(anchorCard),
-          anchorCardSkeleton: anchorCard ? anchorCard.classList.contains("work-skeleton") : null,
-          targetCardMounted: Boolean(targetCard),
-          targetCardSkeleton: targetCard ? targetCard.classList.contains("work-skeleton") : null,
-          anchorSlot, targetSlot,
-          children: children.length,
-          anchorTop: anchorCard ? Math.round(anchorCard.getBoundingClientRect().top - gridRect.top) : null,
-          targetTop: targetCard ? Math.round(targetCard.getBoundingClientRect().top - gridRect.top) : null,
-          scrollTop: Math.round(dom.mainGrid.scrollTop),
-          mountMax: config.GRID_MOUNT_MAX,
-          loading: services.isGridLoading(),
-          groupId: state.currentGroupId,
-        });
-        console.warn("[DDM-SEL] LARGE RANGE", JSON.stringify(entry));
-        console.warn("[DDM-SEL] trail:", JSON.stringify(this.#selTrail.slice(-15)));
-      }
-      this.#selLog(entry);
     }
     const selector = isWorkRecord ? ".work-checkbox" : ".following-checkbox";
     dom.mainContainer.querySelectorAll(selector).forEach((el) => {
