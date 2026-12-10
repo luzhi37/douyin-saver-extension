@@ -2,29 +2,13 @@
 // 媒体条目（mp4/jpeg/webp）本身已压缩，二次 deflate 收益 ≈0 且是打包的最大 CPU 开销——
 // 统一走 STORE（method=0，数据分片直接引用原 Blob，峰值内存从「原 blob + 字节副本 +
 // 压缩分片」的 3-4× 降到 ≈1×）。crc32 逐字节循环与组包整体移入 Web Worker（Blob 跨
-// postMessage 引用传递零拷贝），主线程只收进度与结果；worker 创建/加载失败（极旧内核）
-// 降级为主线程直算——两条路径共享 zip-format.js 单一实现，不维护第二套格式逻辑。
-
-import { crc32, assembleStoreZip } from "./zip-format.js";
+// postMessage 引用传递零拷贝），主线程只收进度与结果。worker 是唯一实现：本扩展最低
+// Chrome 108（manifest minimum_chrome_version；:has() 需 105、100dvh 需 108），
+// module worker 自 Chrome 80 起可用，不存在需主线程直算的旧内核场景。
 
 // 取消错误：与 fetch 的 abort 语义同名（AbortError），调用方按 name/token 识别
 function createAbortError() {
   return new DOMException("Aborted", "AbortError");
-}
-
-// 单次打包的主线程降级实现：与 worker 相同的「逐条 crc + 组装」步骤
-async function createZipInline(entries, onProgress, signal) {
-  const entryData = [];
-  for (let i = 0; i < entries.length; i++) {
-    if (signal?.aborted) throw createAbortError();
-    const { name, blob } = entries[i];
-    const buf = await blob.arrayBuffer();
-    entryData.push({ name, crc: crc32(new Uint8Array(buf)), blob });
-    if (onProgress) onProgress(i + 1, entries.length);
-  }
-  // 末条取字节期间可能已取消：组装前再确认一次，避免白组装
-  if (signal?.aborted) throw createAbortError();
-  return assembleStoreZip(entryData);
 }
 
 // entries = [{ name, blob }]，onProgress(done, total) 可选，signal 可选（取消即终止 worker）。
@@ -36,8 +20,7 @@ export function createZip(entries, onProgress, signal) {
   try {
     worker = new Worker(chrome.runtime.getURL("options/data/zip-worker.js"), { type: "module" });
   } catch (err) {
-    console.warn("[DDM] zip worker unavailable, fallback to inline:", err?.message);
-    return createZipInline(entries, onProgress, signal);
+    return Promise.reject(new Error("打包组件加载失败，请重试", { cause: err }));
   }
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -67,19 +50,18 @@ export function createZip(entries, onProgress, signal) {
         fail(new Error(message || "ZIP_FAILED"));
       }
     };
-    // 脚本级失败（module 加载失败等，任务未开始）：降级主线程直算，等价结果
+    // 脚本级失败（模块加载/运行异常）：不再重跑一套主线程实现，直接由导出任务失败收口
     worker.onerror = (e) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      worker.terminate();
-      console.warn("[DDM] zip worker failed, fallback to inline:", e.message);
-      createZipInline(entries, onProgress, signal).then(resolve, reject);
+      fail(new Error("打包组件加载失败，请重试", { cause: e }));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
-    // 只传引用载荷（Blob 结构化克隆零拷贝），主线程不留字节副本
-    worker.postMessage({
-      entries: entries.map(({ name, blob }) => ({ name, blob })),
-    });
+    // 只传引用载荷（Blob 结构化克隆零拷贝），主线程不留字节副本；同步 postMessage 失败也要收口 worker
+    try {
+      worker.postMessage({
+        entries: entries.map(({ name, blob }) => ({ name, blob })),
+      });
+    } catch (err) {
+      fail(new Error("打包组件加载失败，请重试", { cause: err }));
+    }
   });
 }

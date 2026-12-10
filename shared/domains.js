@@ -32,7 +32,9 @@ export const DEFAULT_GROUPS = [
 
 export const GROUP_IDS = { UNCATEGORIZED: "uncategorized" };
 
-// 六域事实表：键序即 options「数据维护」按钮顺序（works → review），禁止随意调整
+// 六域事实表：键序即 options 设置弹窗「数据管理 → 备份与重置」区的列内按钮顺序（works → review），禁止随意调整
+// canCalibrate / canSync：导航轨「校准」「同步」按钮的域能力（2026-11-23）。
+// 校准 = 重取已存记录（works/followings/candidates）；同步 = 扫描账号原生列表（favorites/collections/followings）。
 export const DOMAINS = {
   works: {
     label: "作品",
@@ -44,6 +46,8 @@ export const DOMAINS = {
     defaultGroups: DEFAULT_GROUPS,
     isAuthorRecord: false,
     canImportExport: true,
+    canCalibrate: true,
+    canSync: false,
   },
   followings: {
     label: "关注",
@@ -56,6 +60,8 @@ export const DOMAINS = {
     defaultGroups: DEFAULT_GROUPS,
     isAuthorRecord: true,
     canImportExport: true,
+    canCalibrate: true,
+    canSync: true,
   },
   favorites: {
     label: "点赞",
@@ -67,6 +73,8 @@ export const DOMAINS = {
     defaultGroups: DEFAULT_GROUPS,
     isAuthorRecord: false,
     canImportExport: true,
+    canCalibrate: false,
+    canSync: true,
   },
   collections: {
     label: "收藏",
@@ -78,6 +86,8 @@ export const DOMAINS = {
     defaultGroups: DEFAULT_GROUPS,
     isAuthorRecord: false,
     canImportExport: true,
+    canCalibrate: false,
+    canSync: true,
   },
   candidates: {
     label: "候选",
@@ -90,6 +100,8 @@ export const DOMAINS = {
     defaultGroups: DEFAULT_GROUPS,
     isAuthorRecord: true,
     canImportExport: true,
+    canCalibrate: true,
+    canSync: false,
   },
   review: {
     label: "回顾",
@@ -101,6 +113,8 @@ export const DOMAINS = {
     defaultGroups: DEFAULT_GROUPS,
     isAuthorRecord: false,
     canImportExport: false,
+    canCalibrate: false,
+    canSync: false,
   },
 };
 

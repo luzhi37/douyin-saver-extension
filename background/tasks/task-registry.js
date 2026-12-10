@@ -30,6 +30,7 @@ class TaskRegistry {
   #ports = new Map();      // taskId -> port
   #pendingPorts = new Map(); // taskId -> port（先 bind 后 start）
   #closed = new Set();     // 页面在任务启动前已关闭的 taskId
+  #requests = new Map();   // taskId -> { abort }（当前在途请求的中止器，cancel/pause 立即中断）
 
   // 控制端口：一个 port 可绑定多个 taskId（options 侧单 port 复用）。
   // 断开 = 页面关闭/刷新/SW 回收 → 该端口绑定的全部非终态任务取消。
@@ -112,9 +113,43 @@ class TaskRegistry {
     return !t || t.cancelled;
   }
 
-  // 暂停请求是否已置位（供 pauseWithKeepalive 的组合谓词，让批间长暂停及时让出）
-  isPauseRequested(taskId) {
-    return this.get(taskId)?.pauseRequested === true;
+  // 循环内所有可中断等待（请求/批次休息/退避/条间延迟）共用的停止原因：
+  // 取消优先于暂停；空串 = 继续。任务已终态/不存在按已取消处理（与 isCancelled 同口径）。
+  stopReason(taskId) {
+    const t = this.get(taskId);
+    if (!t || t.cancelled) return "CANCELLED";
+    return t.pauseRequested ? "PAUSED" : "";
+  }
+
+  // —— 在途请求令牌 ——
+  // 同一任务在同一时刻只有一个在途请求（循环串行）。请求前取令牌、把 signal 透传请求层，
+  // finally 里 release；cancel/pause 调用 #abortRequest 立即中断，不必等满 30s 请求超时。
+  beginRequest(taskId) {
+    const id = String(taskId);
+    const controller = new AbortController();
+    const t = this.get(id);
+    // 取消/暂停恰好发生在取令牌之前：直接返回已中止的 signal，堵住「检查后、请求前」的竞态
+    const reason = !t || t.cancelled ? "CANCELLED" : t.pauseRequested ? "PAUSED" : "";
+    if (reason) {
+      controller.abort(new Error(reason));
+      return { signal: controller.signal, release: () => {} };
+    }
+    const entry = { abort: (reason) => controller.abort(new Error(reason)) };
+    this.#requests.set(id, entry);
+    return {
+      signal: controller.signal,
+      release: () => {
+        if (this.#requests.get(id) === entry) this.#requests.delete(id);
+      },
+    };
+  }
+
+  // 中断当前在途请求：先摘表再 abort，abort 监听方同步调用 release 也不会误删新令牌
+  #abortRequest(taskId, reason) {
+    const entry = this.#requests.get(String(taskId));
+    if (!entry) return;
+    this.#requests.delete(String(taskId));
+    entry.abort(reason);
   }
 
   isBusy(domain) {
@@ -125,12 +160,7 @@ class TaskRegistry {
     return false;
   }
 
-  // 有任务在执行循环体（页面侧 taskId-less 中断仅在此时转发）
-  isAnyRunning() {
-    return this.#activeId !== null;
-  }
-
-  // 有任何非终态任务（供设置锁 / beforeunload / 门禁）
+  // 有任何非终态任务（供重置/配置重载的前置拒绝）
   hasPending() {
     return this.#tasks.size > 0;
   }
@@ -148,6 +178,9 @@ class TaskRegistry {
     }
     if (t.status !== TASK_STATUS.RUNNING) return false;
     t.pauseRequested = true;
+    // 立即中断在途请求：循环按 PAUSED 收口后回到 checkpoint 挂起，恢复时从该条重发。
+    // 不这么做，暂停要等在途请求自然结束（最长 CONFIG.TIMEOUT.REQUEST）。
+    this.#abortRequest(taskId, "PAUSED");
     this.#broadcast();
     return true;
   }
@@ -171,6 +204,8 @@ class TaskRegistry {
     if (!t || this.#isTerminal(t)) return false;
     t.cancelled = true;
     t.cancelReason = reason;
+    // 在途请求立即中断（独立模式 fetch / Tab 模式页面请求）；排队中的闸门票据由 signal 自行摘除
+    this.#abortRequest(taskId, "CANCELLED");
     if (this.#activeId === taskId) {
       this.#activeId = null;
       this.#pump();
@@ -201,6 +236,7 @@ class TaskRegistry {
     this.#tasks.delete(taskId);
     this.#ports.delete(taskId);
     this.#wake.delete(taskId);
+    this.#requests.delete(String(taskId));
     this.#clearKeepalive(taskId);
     this.#finished.unshift(t);
     if (this.#finished.length > FINISHED_KEEP) this.#finished.length = FINISHED_KEEP;

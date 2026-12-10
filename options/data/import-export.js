@@ -1,61 +1,63 @@
 // ---------- ImportExport ----------
 import { config, dom, state, store, services } from '../core.js';
 import { dialog } from '../components/dialog.js';
-import { search } from '../components/search-bar.js';
+import { gridRegistry } from '../grids/grid-registry.js';
 import { groups } from './groups.js';
 import { appShell } from '../components/app-shell.js';
 import { taskDock } from '../components/task-dock.js';
 
+// 备份矩阵的列（动作）单一来源：列序即 UI 自上而下（导出 → 导入 → 重置），按钮文案由「域名 + 动作」拼成
+const IO_ACTIONS = [
+  { io: "export", label: "导出" },
+  { io: "import", label: "导入" },
+  { io: "reset", label: "重置", danger: true },
+];
+
 // ---------- ImportExport ----------
-// 数据维护弹窗（菜单「维护」）：五域导出/导入/重置三列聚合于一处，不随当前域自适应，
-// 均显式指定目标域；导入经隐藏 #fileInput 选档，目标域在点击按钮时记入 #pendingImportDomain、
-// change 事件到达时取回；重置确认/进度弹窗经 pushDialog 叠于维护弹窗之上，关闭即回到本弹窗。
+// 数据管理页（设置弹窗「数据管理」视图，2026-11-29 由原「维护」弹窗并入、2026-12-01 改按概念稿
+// 重排为数据表）：五域（作品/关注/点赞/收藏/候选）× 三动作（导出/导入/重置）聚合为
+// 表头（数据域/导出/导入/重置）+ 5 行（每行一个域、行内三个文字动作按钮），显式指定目标域
+// 不随当前域自适应。回顾域只存批次引用，不参与备份。导入经隐藏
+// #fileInput 选档，目标域在点击按钮时记入 #pendingImportDomain、change 事件到达时取回；
+// 重置确认/进度弹窗经 pushDialog 叠于设置弹窗之上，关闭即回到设置面板。
 // 导入分两路：作者域同步弹窗流程；作品型三域落库阶段登记任务坞（importData 长任务）。
-// 导出全程走任务坞本地任务（exportData，不经队列/不参与互斥），不再占用弹窗进度层
+// 导出全程走任务坞本地任务（exportData，不经队列/不参与互斥），不占用弹窗进度层。
+// 面板本身由 Settings 打开并 clone 模板，本类只负责往矩阵容器里生成表格并绑事件（mount）。
 class ImportExport {
   #pendingImportDomain = "";
 
-  // 三列按钮由 DOMAINS_META 生成，与域元数据保持单一来源
-  openDialog() {
-    const tmpl = document.getElementById("ioDialogTemplate");
-    const body = tmpl.content.cloneNode(true);
-    const exportCol = body.querySelector("#ioExportCol");
-    const importCol = body.querySelector("#ioImportCol");
-    const resetCol = body.querySelector("#ioResetCol");
-    for (const [domain, meta] of Object.entries(config.DOMAINS_META)) {
-      // 回顾域只持久化批次引用，不参与导出/导入/重置
-      if (meta.canImportExport === false) continue;
-      const exportBtn = document.createElement("button");
-      exportBtn.className = "dy-btn io-action";
-      exportBtn.textContent = `${meta.label}域导出`;
-      exportBtn.dataset.io = "export";
-      exportBtn.dataset.domain = domain;
-      exportCol.appendChild(exportBtn);
-
-      const importBtn = document.createElement("button");
-      importBtn.className = "dy-btn io-action";
-      importBtn.textContent = `${meta.label}域导入`;
-      importBtn.dataset.io = "import";
-      importBtn.dataset.domain = domain;
-      importCol.appendChild(importBtn);
-
-      const resetBtn = document.createElement("button");
-      resetBtn.className = "dy-btn io-action dy-btn-danger";
-      resetBtn.textContent = `${meta.label}域重置`;
-      resetBtn.dataset.io = "reset";
-      resetBtn.dataset.domain = domain;
-      resetCol.appendChild(resetBtn);
-
-      // 整域导入/重置与同域同步任务互斥（background 同样返回 BUSY 兜底）
-      if (taskDock.isDomainBusy(domain)) {
-        for (const btn of [importBtn, resetBtn]) {
-          btn.disabled = true;
-          btn.title = "同步任务运行中，结束后再操作";
-        }
+  // 行 = 数据域（io-name，「XX域」全名）+ 导出/导入/重置三个文字按钮，无表头。
+  // 行/按钮结构来自 ioRowTemplate / ioActionTemplate：域清单仍按 DOMAINS_META 生成
+  //（避免与 shared/domains.js 双源漂移），本方法只做 clone + 文本/数据集填充
+  mount(root) {
+    const matrix = root.querySelector("#ioMatrix");
+    if (!matrix) return;
+    const domains = Object.entries(config.DOMAINS_META).filter(
+      // 回顾域只存批次引用，不参与导出/导入/重置
+      ([, meta]) => meta.canImportExport !== false,
+    );
+    if (domains.length === 0) return;
+    const rowTmpl = document.getElementById("ioRowTemplate").content;
+    const actionTmpl = document.getElementById("ioActionTemplate").content;
+    for (const [domain, meta] of domains) {
+      const row = rowTmpl.firstElementChild.cloneNode(true);
+      row.querySelector(".io-name").textContent = `${meta.label}域`;
+      for (const { io, label, danger } of IO_ACTIONS) {
+        const btn = actionTmpl.firstElementChild.cloneNode(true);
+        btn.textContent = label;
+        btn.dataset.io = io;
+        btn.dataset.domain = domain;
+        btn.classList.toggle("danger", !!danger);
+        row.appendChild(btn);
       }
+      matrix.appendChild(row);
     }
-    dialog.showDialog("数据维护", body);
-    dom.dialogBody.querySelector(".io-dialog").addEventListener("click", (e) => {
+    // 整域导入/重置与同域同步任务互斥（background 同样返回 BUSY 兜底）
+    for (const btn of matrix.querySelectorAll('[data-io="import"], [data-io="reset"]')) {
+      if (!taskDock.isDomainBusy(btn.dataset.domain)) continue;
+      btn.disabled = true;
+    }
+    matrix.addEventListener("click", (e) => {
       const btn = e.target.closest(".io-action");
       if (!btn) return;
       if (btn.dataset.io === "export") this.handleExport(btn.dataset.domain);
@@ -69,7 +71,7 @@ class ImportExport {
     dom.fileInput.click();
   }
 
-  // 重置目标域：确认/进度/结果层叠于维护弹窗之上，关闭后回到本弹窗继续操作
+  // 重置目标域：确认/进度/结果层叠于设置弹窗之上，关闭后回到设置面板继续操作
   handleReset(domain) {
     if (taskDock.isDomainBusy(domain)) {
       dialog.showToast("同步任务运行中，暂不能重置该域", "error");
@@ -115,21 +117,29 @@ class ImportExport {
     return this.#importWorkDomain(file, domain);
   }
 
+  // 文件全文直发 background：主线程不再 JSON.parse 大文件、解析结果不再全量对象
+  // clone 过消息通道（字符串 clone 是 memcpy 级）；解析与校验在 SW 侧完成。
+  // 单条消息硬上限 64MiB——超阈值文件切片分块上行（SW 缓冲拼回后走既有 import()，
+  // 末块响应即任务 ack）。作品域带 taskId；作者域无 taskId，保持同步响应。
+  async #readAndSend(file, domain, taskId) {
+    const raw = await file.text();
+    if (raw.length > config.IMPORT_TRANSFER_THRESHOLD) {
+      return this.#sendImportChunks(raw, domain, taskId);
+    }
+    dom.dialogTitle.textContent = "正在保存…";
+    dom.dialogBody.innerHTML = "<p>正在保存数据…</p>";
+    const msg = { type: "IMPORT_DATA", text: raw, domain };
+    if (taskId) msg.taskId = taskId;
+    return services.bgMsg(msg);
+  }
+
   // 作者域导入：单遍 mergeAndSaveAuthors 秒级完成、无分块/暂停点，保持同步弹窗流程
   //（不登记任务坞）；响应携带计数，主键集与视图在本页直接收口
   async #importAuthorDomain(file, domain) {
     dialog.pushDialog("正在导入…", "<p>正在读取文件…</p>");
     state.preventDialogClose = true;
     try {
-      const raw = await file.text();
-      let res;
-      if (raw.length > config.IMPORT_TRANSFER_THRESHOLD) {
-        res = await this.#sendImportChunks(raw, domain);
-      } else {
-        dom.dialogTitle.textContent = "正在保存…";
-        dom.dialogBody.innerHTML = "<p>正在保存数据…</p>";
-        res = await services.bgMsg({ type: "IMPORT_DATA", text: raw, domain });
-      }
+      const res = await this.#readAndSend(file, domain);
       dialog.closeDialog();
       if (!res.ok) {
         dialog.showToast(this.#importErrorText(domain, res.error), "error");
@@ -163,19 +173,7 @@ class ImportExport {
     dialog.pushDialog("正在导入…", "<p>正在读取文件…</p>");
     state.preventDialogClose = true;
     try {
-      // 文件全文直发 background：主线程不再 JSON.parse 大文件、解析结果不再全量对象
-      // clone 过消息通道（字符串 clone 是 memcpy 级）；解析与校验在 SW 侧完成。
-      // 单条消息硬上限 64MiB——超阈值文件切片分块上行（SW 缓冲拼回后走既有 import()，
-      // 末块响应即任务 ack）
-      const raw = await file.text();
-      let res;
-      if (raw.length > config.IMPORT_TRANSFER_THRESHOLD) {
-        res = await this.#sendImportChunks(raw, domain, taskId);
-      } else {
-        dom.dialogTitle.textContent = "正在保存…";
-        dom.dialogBody.innerHTML = "<p>正在保存数据…</p>";
-        res = await services.bgMsg({ type: "IMPORT_DATA", text: raw, domain, taskId });
-      }
+      const res = await this.#readAndSend(file, domain, taskId);
       dialog.closeDialog();
       if (!res.ok) {
         // 校验/排队错误不产生后台任务：坞行 fail 收口，toast 同步提示
@@ -200,6 +198,8 @@ class ImportExport {
     const expected = config.DOMAINS_META[domain].label + "数据";
     const messages = {
       IMPORT_EMPTY: `文件内容不是${expected}`,
+      IMPORT_DOMAIN_MISMATCH: "备份文件的数据域与当前导入域不一致，请切换到对应域后重试",
+      IMPORT_SCHEMA_UNSUPPORTED: "备份版本不受支持：请使用当前版本重新导出（旧版 favorites/likes 键位已废弃）",
       IMPORT_PARSE_FAILED: "文件解析错误：JSON 解析失败，请检查文件格式",
       IMPORT_TRANSFER_EXPIRED: "导入传输中断，请重试",
     };
@@ -216,7 +216,7 @@ class ImportExport {
       await services.loadAuthorUidSets();
     }
     if (config.WORK_RECORD_DOMAINS.includes(state.domain)) {
-      search.activeWorkRecordGrid().syncAuthorFlags();
+      gridRegistry.activeWorkRecordGrid().syncAuthorFlags();
     }
   }
 
@@ -297,6 +297,7 @@ class ImportExport {
         const chunk = await services.bgMsg({ type: "EXPORT_CHUNK", exportId: start.exportId, offset });
         if (!chunk.ok) {
           const reason = chunk.error === "EXPORT_SESSION_EXPIRED" ? "导出中断，请重试" : "导出失败: " + (chunk.error || "未知错误");
+          parts.length = 0;
           taskDock.onDone({ taskId, ok: false, error: reason, processed: offset, total: start.total });
           return;
         }
@@ -305,6 +306,7 @@ class ImportExport {
         taskDock.onProgress({ taskId, processed: offset, total: start.total });
       }
       if (task.cancelled) {
+        parts.length = 0;
         taskDock.onDone({ taskId, ok: true, cancelled: true, processed: offset, total: start.total });
         return;
       }
@@ -312,6 +314,7 @@ class ImportExport {
       const dateStr = new Date().toLocaleDateString("zh-CN").replace(/\//g, "-");
       const filename = `${domain}-${dateStr}.json`;
       const blob = new Blob(parts, { type: "application/json" });
+      parts.length = 0; // Blob 已持有数据，释放分块字符串数组引用
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

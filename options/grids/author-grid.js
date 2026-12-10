@@ -1,8 +1,9 @@
 // ---------- AuthorGrid ----------
 import { config, dom, state, utils } from '../core.js';
 import { VirtualGrid } from './virtual-grid.js';
-import { createProbeQueue } from './probe-queue.js';
-import { search } from '../components/search-bar.js';
+import { gridRegistry } from './grid-registry.js';
+import { createProbeQueue, applyProbeLimits } from './probe-queue.js';
+import { worksViewModel } from '../data/works-view-model.js';
 import { batch } from '../data/batch.js';
 import { detail } from '../components/detail.js';
 import { sidebar } from '../components/sidebar.js';
@@ -17,6 +18,8 @@ class AuthorGrid extends VirtualGrid {
   // 失败走首字回退，出队预检跳过已降级/重填条目
   #probeQueue = createProbeQueue({
     budget: config.GRID_IMG_PER_FRAME,
+    prefetchCap: config.PROBE_PREFETCH_INFLIGHT,
+    maxQueue: config.PROBE_MAX_QUEUE,
     dequeueCheck: (t) => this.#avatarTargetAlive(t.img, t.gen),
     alive: (t) => this.#avatarTargetAlive(t.img, t.gen),
     commit: (t) => {
@@ -30,6 +33,8 @@ class AuthorGrid extends VirtualGrid {
       this.#showAvatarFallback(t.img, card?.querySelector(".following-avatar-fallback"), t.nickname);
     },
   });
+  // 勾选框模板（options.html authorCheckboxTemplate）：骨架模板不含勾选框，填充时 clone 补入
+  #checkboxTmpl = document.getElementById("authorCheckboxTemplate");
   #domain = "";
   #filteredEmptyMsg = "";
   #checkboxLabel = "选择作者";
@@ -42,17 +47,21 @@ class AuthorGrid extends VirtualGrid {
       itemKey: "uid",
       emptyMsg,
       emptyHint,
-      cardSizeVar: "--dy-following-card-size",
     });
     this.#domain = domain;
     this.#filteredEmptyMsg = filteredEmptyMsg;
     this.#checkboxLabel = checkboxLabel || "选择作者";
   }
 
+  // 性能「媒体探针」设置保存后热更新当前头像探针队列配额
+  refreshProbeLimits() {
+    applyProbeLimits(this.#probeQueue);
+  }
+
   renderAuthorCards(view) {
     // 筛选态同作品域降档预铺（GRID_PREMOUNT_CAP_FILTER）：作者域虽单发全量加载，筛选
     // 切换同样全量拆建，预铺数直接决定切换 DOM 成本；余量滚近底部键控扩容补齐
-    const filtered = search.isFilterActive();
+    const filtered = worksViewModel.isFilterActive();
     const premountCap = filtered ? config.GRID_PREMOUNT_CAP_FILTER : config.GRID_PREMOUNT_CAP;
     if (filtered) {
       this.render(view, this.#filteredEmptyMsg, "调整搜索关键词后重试", 0, premountCap);
@@ -67,15 +76,15 @@ class AuthorGrid extends VirtualGrid {
 
     let checkbox = card.querySelector(".following-checkbox");
     if (!checkbox) {
-      // 骨架模板不含勾选框：避免批量模式一次性对上千个骨架做样式重排/重绘，仅在卡片填充时创建
-      checkbox = document.createElement("div");
-      checkbox.className = "following-checkbox";
-      checkbox.setAttribute("role", "checkbox");
-      checkbox.setAttribute("aria-checked", "false");
+      // 骨架模板不含勾选框：避免批量模式一次性对上千个骨架做样式重排/重绘，仅在卡片填充时
+      // 从 authorCheckboxTemplate 克隆补入（勾选图标为模板内静态 SVG），降级即移除（clearCard）
+      checkbox = this.#checkboxTmpl.content.firstElementChild.cloneNode(true);
       checkbox.setAttribute("aria-label", this.#checkboxLabel);
       card.prepend(checkbox);
     }
     batch.updateCheckboxDOM(checkbox, state.selectedIds.has(author.uid));
+    // Shift 锚点高亮随填充恢复（降级/重挂后新填充的卡重新打标）
+    card.classList.toggle("range-anchor", batch.anchorId === author.uid);
 
     const avatar = card.querySelector(".following-avatar");
     const fallback = card.querySelector(".following-avatar-fallback");
@@ -89,10 +98,23 @@ class AuthorGrid extends VirtualGrid {
     else this.#showAvatarFallback(avatar, fallback, author.nickname);
 
     card.querySelector(".following-nickname").textContent = author.nickname || "未知";
-    card.querySelector(".stat-followers").textContent = utils.formatCount(author.followerCount) + " 粉丝";
     card.querySelector(".stat-works").textContent = utils.formatCount(author.awemeCount) + " 作品";
     const updateEl = card.querySelector(".following-update");
-    updateEl.textContent = "最近更新 " + utils.formatUpdateTime(author.lastUpdateAt);
+    updateEl.textContent = utils.formatUpdateTime(author.lastUpdateAt);
+  }
+
+  // 作者域局部 upserts：只重填当前容器内命中的作者卡，不整域 render。
+  // fillCard 可重复调用（骨架移除、勾选态/头像代际/统计/更新时间重写）。
+  updateCardsDOM(updates) {
+    if (!updates?.length) return;
+    const cards = new Map();
+    for (const card of this.containerEl.querySelectorAll(".following-card[data-uid]")) {
+      cards.set(String(card.dataset.uid), card);
+    }
+    for (const { uid, author } of updates) {
+      const card = cards.get(String(uid));
+      if (card) this.fillCard(card, author);
+    }
   }
 
   // 头像不可用时的占位：灰底圆圈换为昵称首字，不再让头像凭空消失
@@ -127,10 +149,8 @@ class AuthorGrid extends VirtualGrid {
     }
     card.querySelector(".following-avatar-fallback")?.classList.add("hidden");
     card.querySelector(".following-nickname").textContent = "";
-    card.querySelector(".stat-followers").textContent = "";
     card.querySelector(".stat-works").textContent = "";
-    const updateEl = card.querySelector(".following-update");
-    updateEl.textContent = "";
+    card.querySelector(".following-update").textContent = "";
     // 降级即移除勾选框（同 works-grid.clearCard：防勾选框随浏览量无界累积，回填时重建）
     card.querySelector(".following-checkbox")?.remove();
   }
@@ -145,10 +165,8 @@ class AuthorGrid extends VirtualGrid {
     // 两个作者域共用卡片类名与 uid itemKey：非当前域的实例不得响应（同作者同时在两域时防双触发）
     if (state.domain !== this.#domain) return;
 
-    const avatarHit = event.target.closest(".following-avatar, .following-avatar-fallback");
-
-    // Ctrl/Cmd + 点击作者卡（任意区域，含头像/统计区/勾选圆）：统一在新标签打开作者主页。
-    // 不再按命中区分支到侧边作品栏——修饰键旁路只保留「打开主页」一条路径
+    // Ctrl/Cmd + 点击作者卡（任意区域，含头像/统计区/勾选框）：唯一的主页跳转入口，
+    // 统一在新标签打开作者主页。修饰键旁路只保留「打开主页」一条路径
     if (event.ctrlKey || event.metaKey) {
       event.stopPropagation();
       window.open(author.profileUrl || `${config.URL_BASE}/user/${author.uid}`, "_blank");
@@ -174,12 +192,7 @@ class AuthorGrid extends VirtualGrid {
       return;
     }
 
-    if (avatarHit) {
-      event.stopPropagation();
-      window.open(author.profileUrl || `${config.URL_BASE}/user/${author.uid}`, "_blank");
-      return;
-    }
-
+    // 头像不再单独跳转作者主页：普通点击与卡片其余区域同语义，打开侧边作品栏
     sidebar.openSidebar(author);
   }
 }
@@ -203,7 +216,12 @@ export const candidatesGrid = new AuthorGrid({
 export const reviewAuthorsGrid = new AuthorGrid({
   domain: "review",
   emptyMsg: "还没有回顾批次",
-  emptyHint: "在顶栏选择来源域，点击「随机」抽取一批作者",
+  emptyHint: "在顶栏选择来源域，点击「随机替换」或「随机增加」抽取作者",
   filteredEmptyMsg: "没有符合筛选条件的回顾作者",
   checkboxLabel: "选择回顾作者",
 });
+
+// 网格实例登记（GridRegistry 不反向 import 网格类；消费方只查表）
+gridRegistry.register("followings", followingsGrid);
+gridRegistry.register("candidates", candidatesGrid);
+gridRegistry.register("reviewAuthors", reviewAuthorsGrid);

@@ -20,3 +20,9 @@ export function tabUrl(domain) {
 export function profileUrl(secUid) {
   return URL_BASE + "/user/" + (secUid || "");
 }
+
+// 抖音号（unique_id）→ 用户信息：网页版旧 v2 接口，同域、免签名、免 Cookie，
+// 独立模式与 Tab 模式共用一条直连路径（不依赖页签/签名）。响应键为 user_info。
+export function userInfoByUniqueIdUrl(uniqueId) {
+  return URL_BASE + "/web/api/v2/user/info/?unique_id=" + encodeURIComponent(uniqueId || "");
+}

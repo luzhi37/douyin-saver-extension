@@ -19,11 +19,11 @@ class Dialog {
     return this.#layers.length <= 1;
   }
 
-  showDialog(title, body, footerBtns, onClose, { autoFocus = true } = {}) {
+  showDialog(title, body, footerBtns, onClose, { autoFocus = true, chromeless = false } = {}) {
     // 基层语义：销毁全部上层实例后重置基层内容（无链式关系的调用点行为不变）
     while (this.#layers.length > 1) this.closeDialog();
     if (this.#layers.length === 0) this.#layers.push(this.#baseLayer());
-    this.#mountLayer(this.#layers[0], title, body, footerBtns, onClose, autoFocus);
+    this.#mountLayer(this.#layers[0], title, body, footerBtns, onClose, { autoFocus, chromeless });
   }
 
   // 叠加一层新弹窗：当前层原地保留为父层，关闭新层后自动回到父层继续操作
@@ -32,12 +32,12 @@ class Dialog {
     // 否则会留下一个已隐藏却永不销毁的叠层实例
     if (this.#layers.length === 0) {
       this.#layers.push(this.#baseLayer());
-      this.#mountLayer(this.#layers[0], title, body, footerBtns, onClose, autoFocus);
+      this.#mountLayer(this.#layers[0], title, body, footerBtns, onClose, { autoFocus });
       return;
     }
     const layer = this.#createLayer();
     this.#layers.push(layer);
-    this.#mountLayer(layer, title, body, footerBtns, onClose, autoFocus);
+    this.#mountLayer(layer, title, body, footerBtns, onClose, { autoFocus });
   }
 
   // 长任务弹窗统一收尾：更新进度 → 锁层 → 执行 → 关层+提示 → 解锁。
@@ -60,13 +60,11 @@ class Dialog {
 
   // 确认弹窗 + runTask 一体式：单 danger 主动作直接走 runTask（进度/收口/失败 toast 全托管）。
   // message 为 string 时包 `.confirm-delete-msg` 段落，为 Node 时直接作 body（分组管理的
-  // 模板 fragment）；push=true 叠层打开（分组管理/维护弹窗之上的确认层）
+  // 模板 fragment）；push=true 叠层打开（分组管理/设置弹窗之上的确认层）
   confirmTask({ title, message, actionText = "移除", progressTitle, progressHtml, task, successText, failPrefix = "移除失败: ", push = false }) {
     let body;
     if (typeof message === "string") {
-      body = document.createElement("p");
-      body.className = "confirm-delete-msg";
-      body.textContent = message;
+      body = buildConfirmMessage(message);
     } else {
       body = message;
     }
@@ -109,18 +107,11 @@ class Dialog {
   }
 
   #createLayer() {
-    const overlay = document.createElement("div");
-    overlay.className = "dialog-overlay layered";
+    // 框架结构来自 options.html 的 dialogLayerTemplate（与基层静态 #dialogOverlay 同构），不再手拼 HTML
+    const overlay = document
+      .getElementById("dialogLayerTemplate")
+      .content.firstElementChild.cloneNode(true);
     overlay.style.zIndex = String(1000 + this.#layers.length);
-    overlay.innerHTML =
-      '<div class="dy-dialog flex-col" role="dialog" aria-modal="true">' +
-      '<div class="dy-dialog-header flex-row">' +
-      '<span class="dialog-layer-title"></span>' +
-      '<button class="dy-dialog-close icon-btn flex-center" aria-label="关闭">✕</button>' +
-      '</div>' +
-      '<div class="dy-dialog-body"></div>' +
-      '<div class="dy-dialog-footer"></div>' +
-      '</div>';
     document.body.appendChild(overlay);
     return this.#makeLayerState(
       overlay,
@@ -130,11 +121,15 @@ class Dialog {
     );
   }
 
-  #mountLayer(layer, title, body, footerBtns, onClose, autoFocus = true) {
+  #mountLayer(layer, title, body, footerBtns, onClose, { autoFocus = true, chromeless = false } = {}) {
     layer.overlay.classList.remove("hidden");
+    this.#syncBodyLock();
     layer.title.textContent = title;
     layer.body.innerHTML = "";
     layer.footer.innerHTML = "";
+    // chromeless 载体（设置弹窗自带头/脚）：每次挂载都按入参重置，避免基层静态节点残留上一弹窗的类
+    const shell = layer.overlay.querySelector(".dy-dialog");
+    shell.classList.toggle("settings-dialog", chromeless);
     this.#resetFooterHotkeys(layer);
     layer.onClose = onClose || null;
     layer.autoFocus = autoFocus;
@@ -150,7 +145,6 @@ class Dialog {
     }
 
     if (footerBtns) {
-      const created = [];
       for (const btn of footerBtns) {
         const el = document.createElement("button");
         el.className = `dy-btn flex-inline-center ${btn.primary ? "dy-btn-primary" : ""} ${btn.danger ? "dy-btn-danger" : ""} ${btn.ghost ? "dy-btn-ghost" : ""}`;
@@ -158,13 +152,6 @@ class Dialog {
         el.addEventListener("click", btn.callback);
         this.#applyBtnHotkey(layer, btn, btn.callback);
         layer.footer.appendChild(el);
-        created.push([btn, el]);
-      }
-      // 徽标只标真正占用槽位的按钮：Ctrl+Enter 跟随显式标注；Enter 徽标跟随后解析的
-      // 主动作（enterExplicit > danger > primary），与 handleKeydown 分发同源不脱钩
-      const enterCb = layer.enterExplicit || layer.dangerAction || layer.primaryAction;
-      for (const [btn, el] of created) {
-        this.#applyHotkeyBadge(el, btn.hotkey === "ctrl+enter" ? "Ctrl+Enter" : btn.callback === enterCb ? "Enter" : "");
       }
     }
 
@@ -173,7 +160,7 @@ class Dialog {
     if (this.#layers.length === 1) {
       this.#lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
-    // autoFocus=false（分组管理/工具弹窗，2026-10-28 定案）：初始焦点留在触发元素，
+    // autoFocus=false（分组管理/工具弹窗）：初始焦点留在触发元素，
     // 不让弹窗内容里的文本输入框抢占聚焦
     if (autoFocus) this.focusFirstControl();
   }
@@ -186,14 +173,24 @@ class Dialog {
     dom.dialogClose = top.overlay.querySelector(".dy-dialog-close");
   }
 
+  // 弹窗打开期间锁背景滚动：遮罩内滚动容器的 overscroll-behavior 只能拦住自身链条，
+  // 滚轮锁存仍可能命中主网格/侧栏；body.dialog-open 直接禁用这些背景滚动容器
+  //（overflow:hidden 不重置 scrollTop，关闭后原位置原样恢复）。
+  #syncBodyLock() {
+    const hasVisible = this.#layers.some((layer) => !layer.overlay.classList.contains("hidden"));
+    document.body.classList.toggle("dialog-open", hasVisible);
+  }
+
   closeDialog() {
     const top = this.#layers[this.#layers.length - 1];
     // 关键防御：防止基层已隐藏时重复关闭触发重复回调/误写 activeDialog
     if (!top || (this.#layers.length === 1 && top.overlay.classList.contains("hidden"))) {
       state.activeDialog = null;
+      this.#syncBodyLock();
       return;
     }
     this.#layers.pop();
+    this.#syncBodyLock();
     if (this.#layers.length === 0) {
       state.activeDialog = null;
       top.overlay.classList.add("hidden");
@@ -213,7 +210,8 @@ class Dialog {
   // ---------- footer 按钮键盘直达（无焦点设计） ----------
   // 键盘不依赖焦点、不管理 Tab：Enter 直接触发顶层弹窗的主动作，Ctrl+Enter 触发显式
   // hotkey 标注的次要动作。登记随 footer 增清同步：mount 重置、追加按钮补登、
-  // updateDialog 清 footer 即失效——杜绝悬空引用已移除按钮的回调
+  // updateDialog 清 footer 即失效——杜绝悬空引用已移除按钮的回调。
+  // 按钮内不渲染快捷键提示徽标（2026-12-05 移除），绑定关系只存在于本类槽位与 handleKeydown
   #resetFooterHotkeys(layer) {
     layer.enterExplicit = null;
     layer.dangerAction = null;
@@ -236,20 +234,11 @@ class Dialog {
     }
   }
 
-  // 按钮内快捷键徽标（.dy-btn-kbd）：与 handleKeydown 的实际绑定严格一致，label 为空不加节点
-  #applyHotkeyBadge(el, label) {
-    if (!label) return;
-    const kbd = document.createElement("kbd");
-    kbd.className = "dy-btn-kbd";
-    kbd.textContent = label;
-    el.appendChild(kbd);
-  }
-
   // 键盘直达收口（document 级监听在本文件底部绑定）：只作用顶层弹窗；输入框让位（改名/
   // 新分组/入库等输入位 Enter 有自身语义）；Esc 不在此处理（main.js 单点收口）。
   // 焦点恰好落在顶层弹窗内部的操作按钮（原生 Tab / 鼠标点击残留）时全让位走原生激活，
   // 不与直达键争抢；✕ 关闭钮除外——它是 focusFirstControl 对纯文本弹窗的默认落点，
-  // 若让位则 Enter 恒走原生「点击 ✕ = 关闭」，直达键永无生效机会（2026-10-03 修复）。
+  // 若让位则 Enter 恒走原生「点击 ✕ = 关闭」，直达键永无生效机会）。
   // 弹窗外的残留焦点元素则被 preventDefault 屏蔽（Chrome 鼠标点过的按钮保留 DOM 焦点，
   // 否则弹窗开着按 Enter/Space 会被那个看不见的焦点隐形触发）
   handleKeydown(e) {
@@ -298,23 +287,21 @@ class Dialog {
     const tone = ["info", "success", "error"].includes(type) ? type : "info";
     const payload = typeof message === "string" ? { title: message } : message || {};
 
-    const toast = document.createElement("div");
-    toast.className = `toast toast-${tone}`;
+    // 单条结构来自 toastTemplate：desc 无内容时保持 hidden
+    const toast = document.getElementById("toastTemplate").content.firstElementChild.cloneNode(true);
+    toast.classList.add(`toast-${tone}`);
     // 容器已 aria-live=polite；仅错误提升为 alert，避免嵌套 live region 重复播报
     if (tone === "error") toast.setAttribute("role", "alert");
-    toast.innerHTML =
-      '<div class="toast-body"><div class="toast-title"></div>' +
-      (payload.description ? '<div class="toast-desc"></div>' : "") +
-      "</div>";
-
     toast.querySelector(".toast-title").textContent = String(payload.title || "");
     if (payload.description) {
-      toast.querySelector(".toast-desc").textContent = String(payload.description);
+      const desc = toast.querySelector(".toast-desc");
+      desc.textContent = String(payload.description);
+      desc.classList.remove("hidden");
     }
 
     // 超出容量先移除最旧一条（连同其计时器），保证新消息不被静默丢弃
     while (stack.children.length >= 3) {
-      this.#dismissToast(stack.firstElementChild, { immediate: true });
+      this.#dismissToast(stack.firstElementChild);
     }
     stack.appendChild(toast);
 
@@ -325,25 +312,21 @@ class Dialog {
     this.#toastTimers.set(toast, timer);
   }
 
-  #dismissToast(toast, { immediate = false } = {}) {
+  // 显隐即时切换（无过渡动画）：到点直接摘节点，重复调用被 isConnected 短路
+  #dismissToast(toast) {
     if (!toast || !toast.isConnected) return;
     const timer = this.#toastTimers.get(toast);
     if (timer) {
       clearTimeout(timer);
       this.#toastTimers.delete(toast);
     }
-    if (immediate) {
-      toast.remove();
-      return;
-    }
-    if (toast.classList.contains("hide")) return;
-    toast.classList.add("hide");
-    setTimeout(() => toast.remove(), 220);
+    toast.remove();
   }
 
   showGroupSelectDialog(title, groups, onSelect) {
-    const list = document.createElement("div");
-    list.className = "group-select-list";
+    const list = document
+      .getElementById("groupSelectListTemplate")
+      .content.firstElementChild.cloneNode(true);
     const tmpl = document.getElementById("groupSelectItemTemplate");
     for (const g of groups.filter((g) => !g.fixed)) {
       const el = tmpl.content.cloneNode(true).firstElementChild;
@@ -356,21 +339,30 @@ class Dialog {
   }
 
   showNoSignatureDialog(tabUrl, stepLabel, scanLabel) {
-    const body = document.createElement("div");
-    body.innerHTML = `
-      <p>扩展需要先从抖音页面捕获请求签名才能${scanLabel}。</p>
-      <p style="margin-top:8px">请按以下步骤操作：</p>
-      <ol style="margin-top:4px;padding-left:20px;line-height:1.8">
-        <li>在浏览器中打开 <code style="font-size:12px">${tabUrl}</code></li>
-        <li>在打开的页面上点击「${stepLabel}」标签（页面会自动加载列表）</li>
-        <li>回到本扩展，再次点击「${scanLabel}」</li>
-      </ol>
-    `;
+    // 引导结构来自 noSignatureTemplate：动态文本（链接/步骤/入口名）一律 textContent 填槽
+    const body = document.getElementById("noSignatureTemplate").content.cloneNode(true);
+    body.querySelector(".ns-url").textContent = tabUrl;
+    body.querySelector(".ns-step").textContent = stepLabel;
+    for (const el of body.querySelectorAll(".ns-scan")) el.textContent = scanLabel;
     // 必须走 showDialog：直接写 dom.dialog* 不会解除基层 hidden（栈空时弹窗不可见）
     this.showDialog("未捕获到签名", body, [
       { text: "好的", primary: true, callback: () => this.closeDialog() },
     ]);
   }
+}
+
+// 确认弹窗单段正文（.confirm-delete-msg）：各调用点共用同一模板克隆，杜绝 createElement/innerHTML
+export function buildConfirmMessage(text) {
+  const p = document.getElementById("confirmMsgTemplate").content.firstElementChild.cloneNode(true);
+  p.textContent = text;
+  return p;
+}
+
+// 确认弹窗可选提示段（.empty-hint）
+export function buildConfirmHint(text) {
+  const p = document.getElementById("confirmHintTemplate").content.firstElementChild.cloneNode(true);
+  p.textContent = text;
+  return p;
 }
 
 export const dialog = new Dialog();

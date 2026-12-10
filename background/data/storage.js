@@ -1,30 +1,48 @@
 // background/data/storage.js — IndexedDB 封装层（class Storage + 单例）
 
 import { CONFIG, DOMAIN_CONFIG } from "../core.js";
+import { authorKeyOf } from "../../shared/author-sort.js";
 
 const DB_NAME = "douyin-saver";
-const DB_VERSION = 12;
+const DB_VERSION = 13;
 // 有 groupId 语义的数据 store（作者域/回顾域同样需要分组计数）
 const DATA_STORES = new Set(["works", "favorites", "collections", "followings", "candidates", "review"]);
+
+// 作品型三域同构：同一套索引，新增索引只改这里
+const WORK_INDEXES = ["groupId", "savedAt_id", "groupId_savedAt_id", "groupId_uid_sort", "uid_sort"];
+
+// 作者数计数小表：派生数据，与 *_groups.count 同构，只在 background/data/storage 内维护。
+// key = [groupId, authorKey]，authorKey 口径与 shared/author-sort.js 的 authorKeyOf 一致。
+const AUTHOR_COUNT_STORES = {
+  works: "works_author_counts",
+  favorites: "favorites_author_counts",
+  collections: "collections_author_counts",
+};
+const AUTHOR_COUNT_META_GROUP = "__meta__";
+const AUTHOR_COUNT_META_KEY = "seed";
+const AUTHOR_COUNT_META_REF = [AUTHOR_COUNT_META_GROUP, AUTHOR_COUNT_META_KEY];
 
 const STORES = {
   works: {
     keyPath: "awemeId",
-    indexes: ["groupId", "savedAt_id", "groupId_savedAt_id", "groupId_uid_sort"],
+    indexes: WORK_INDEXES,
   },
   works_groups: { keyPath: "id" },
+  works_author_counts: { keyPath: ["groupId", "key"] },
   followings: { keyPath: "uid", indexes: ["groupId"] },
   followings_groups: { keyPath: "id" },
   favorites: {
     keyPath: "awemeId",
-    indexes: ["groupId", "savedAt_id", "groupId_savedAt_id", "groupId_uid_sort"],
+    indexes: WORK_INDEXES,
   },
   favorites_groups: { keyPath: "id" },
+  favorites_author_counts: { keyPath: ["groupId", "key"] },
   collections: {
     keyPath: "awemeId",
-    indexes: ["groupId", "savedAt_id", "groupId_savedAt_id", "groupId_uid_sort"],
+    indexes: WORK_INDEXES,
   },
   collections_groups: { keyPath: "id" },
+  collections_author_counts: { keyPath: ["groupId", "key"] },
   candidates: { keyPath: "uid", indexes: ["groupId"] },
   candidates_groups: { keyPath: "id" },
   // 回顾域只存引用：reviewId 为 `${batchId}:${sourceId}`，sourceId 回源域取完整记录
@@ -35,11 +53,14 @@ const STORES = {
 // 复合索引名 → keyPath（其余同名同路径）。尾部拼主键使索引键全序唯一：
 // keyset 翻页的开区间上界不会丢掉同 savedAt 的平级记录（同毫秒批量导入是真实场景）。
 // groupId_uid_sort 供作者数安全排序视图：只读索引键即可完成“作者分桶 + 簇内排序”，
-// 不反序列化作品记录值（字段类型必须稳定：uid/groupId/awemeId 为字符串、时间为数字）
+// 不反序列化作品记录值（字段类型必须稳定：uid/groupId/awemeId 为字符串、时间为数字）。
+// uid_sort 供「全部」分组的作者簇区间查询（groupId_uid_sort 第一列是 groupId，
+// 同一作者会被拆到多个分组块，无法用单区间覆盖）
 const INDEX_KEY_PATHS = {
   savedAt_id: ["savedAt", "awemeId"],
   groupId_savedAt_id: ["groupId", "savedAt", "awemeId"],
   groupId_uid_sort: ["groupId", "uid", "createTime", "savedAt", "awemeId"],
+  uid_sort: ["uid", "createTime", "savedAt", "awemeId"],
 };
 
 // ---------- Storage ----------
@@ -50,6 +71,11 @@ class Storage {
   // 必须在写事务 oncomplete 之后自增——读取方先取 rev 再开 readonly 事务，允许“视图偏旧”，
   // 禁止“旧快照 + 新 rev”的错误标记
   #revisions = new Map();
+  // 作者计数 seed 状态：stats 模式持久化在计数表 meta 行；legacy/incomplete 只按 rev 缓存，
+  // 数据修复后可在同一 SW 会话内重新判定（不写 meta，避免永久卡死在旧模式）
+  #authorCountsSeeded = new Set();
+  #authorCountsDirty = new Map(); // storeName -> { mode, rev }
+  #authorCountsSeeding = new Map(); // storeName -> Promise
 
   getRevision(storeName) {
     return this.#revisions.get(storeName) || 0;
@@ -68,12 +94,73 @@ class Storage {
     deltas.set(groupId, (deltas.get(groupId) || 0) + delta);
   }
 
+  #authorCountsName(storeName) {
+    return AUTHOR_COUNT_STORES[storeName] || null;
+  }
+
+  // 作者级差量：Map<groupId, Map<authorKey, delta>>，与分组计数共用同一写事务
+  #addAuthorDelta(deltas, groupId, key, delta) {
+    let byKey = deltas.get(groupId);
+    if (!byKey) {
+      byKey = new Map();
+      deltas.set(groupId, byKey);
+    }
+    byKey.set(key, (byKey.get(key) || 0) + delta);
+  }
+
+  // 在写事务内把作者计数增量落库；0 行删除，负值钳制并留痕。
+  // 计数表是派生数据：绕开 putBatch/patchBatch/deleteBatch/clear 直写数据 store 会让它漂移。
+  #applyAuthorDeltas(tx, storeName, deltas) {
+    if (deltas.size === 0) return;
+    const countsName = this.#authorCountsName(storeName);
+    if (!countsName) return;
+    const countsStore = tx.objectStore(countsName);
+    for (const [groupId, byKey] of deltas) {
+      for (const [key, delta] of byKey) {
+        if (!delta) continue;
+        const req = countsStore.get([groupId, key]);
+        req.onsuccess = () => {
+          const row = req.result;
+          // 未 seed / legacy 模式下计数行可能不存在：孤立负增量静默忽略，
+          // 由下一次 seed 整体重建；只有「行存在却减成负数」才是真漂移
+          if (!row && delta < 0) return;
+          const next = (Number(row?.count) || 0) + delta;
+          if (next > 0) {
+            countsStore.put({ groupId, key, count: next });
+            return;
+          }
+          if (next < 0) {
+            console.warn("[DDM] author count underflow:", storeName, groupId, key, next);
+          }
+          if (row) countsStore.delete([groupId, key]);
+        };
+      }
+    }
+  }
+
+  // 空 uid 记录写入后，stats meta 不再可信：同一事务删 meta，提交后清掉内存 seed 状态。
+  // 不清计数行——它们会被下一次 seed / rebuild 整体覆盖，保留可避免额外事务。
+  #dropAuthorCountsMeta(tx, storeName) {
+    const countsName = this.#authorCountsName(storeName);
+    if (!countsName) return;
+    tx.objectStore(countsName).delete(AUTHOR_COUNT_META_REF);
+  }
+
+  #invalidateAuthorCounts(storeName) {
+    this.#authorCountsSeeded.delete(storeName);
+    this.#authorCountsDirty.delete(storeName);
+  }
+
+  #isAuthorOrphan(record) {
+    return !String(record?.uid || "");
+  }
+
   // 在写事务内把分组计数增量写回各 *_groups 的 count 字段；all 的 count 由净增量维护。
   // 缺失分组记录（历史 orphan）按默认组定义或 id 兜底创建，避免计数静默丢失
   #applyCountDeltas(tx, storeName, deltas) {
     if (deltas.size === 0) return;
     const cfg = DOMAIN_CONFIG[storeName];
-    if (!cfg || !cfg.groupsName) return;
+    // 六域配置保证 groupsName 存在；缺失是开发期错误，不能静默丢计数
     const groupStore = tx.objectStore(cfg.groupsName);
     let net = 0;
     const updateGroup = (groupId, delta) => {
@@ -137,9 +224,11 @@ class Storage {
         const db = e.target.result;
         const tx = e.target.transaction;
         // store 名即域键终态（favorites=点赞、collections=收藏，与 API 关键词一致）。
-        // 升级路径只做 schema 收敛（补建缺失 store/索引），不携带数据迁移——低版本旧库
-        // 升上来时数据不可见，需先在旧版导出备份再清库重导。将来若再改 store 名/索引，
-        // 同样只改 STORES 声明并由本循环收敛
+        // 升级路径只做 schema 收敛（补建缺失 store/索引），不携带数据迁移。
+        // 历史布局：v5 之前 favorites 存的是收藏、likes 是点赞；升级后旧 likes 因不在 STORES
+        // 而不可见，旧 favorites 会被当点赞读出（favorites_groups 同理变点赞分组）。
+        // 两代 likes 已混在同一 store，无法无损自动判定，故只提示、不搬迁：
+        // 须回旧版导出备份后清库重导
         for (const [name, cfg] of Object.entries(STORES)) {
           // 已存在的 store（版本升级）经升级事务取出，补建后加的索引；新建 store 直接持引用
           const store = db.objectStoreNames.contains(name)
@@ -159,6 +248,13 @@ class Storage {
       };
       req.onsuccess = () => {
         const db = req.result;
+        // 旧布局检测：v5 起不再写入 likes，其存在即说明本库由旧版本升级而来（favorites 实为收藏）
+        if (db.objectStoreNames.contains("likes")) {
+          console.warn(
+            "[DDM] legacy domain layout detected (likes store present): favorites still holds collections; " +
+              "export a backup from the old version, then clear and re-import",
+          );
+        }
         // 其他上下文升版本时主动让路：否则旧 options/SW 连接会阻塞下一次 DB 升级
         db.onversionchange = () => {
           console.warn("[DDM] IndexedDB versionchange: closing old connection");
@@ -228,6 +324,38 @@ class Storage {
     });
   }
 
+  // 单主键存在性检查：只回主键，不反序列化记录值（侧栏 presence / 播放角标用）
+  async getKey(storeName, key) {
+    return this.#req(storeName, (store) => store.getKey(key), (v) => (v == null ? null : v));
+  }
+
+  // 批量存在性检查：单只读事务逐 key getKey，保留入参首次出现顺序并去重；
+  // 返回命中的主键数组，不物化记录值（GET_WORKS_BY_IDS 用）
+  async getExistingKeys(storeName, keys) {
+    const unique = [];
+    const seen = new Set();
+    for (const key of keys || []) {
+      if (key == null || seen.has(key)) continue;
+      seen.add(key);
+      unique.push(key);
+    }
+    if (unique.length === 0) return [];
+    const db = await this.#openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, "readonly");
+      const store = tx.objectStore(storeName);
+      const found = new Array(unique.length);
+      unique.forEach((key, i) => {
+        const req = store.getKey(key);
+        req.onsuccess = () => {
+          found[i] = req.result ?? null;
+        };
+      });
+      tx.oncomplete = () => resolve(found.filter((key) => key != null));
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
   // 仅取全部主键（丢失检测等键集差场景）：不反序列化记录值，替代 getAll 后只取 keys 的用法
   async getAllKeys(storeName) {
     return this.#req(storeName, (store) => store.getAllKeys(), (v) => v || []);
@@ -251,11 +379,19 @@ class Storage {
   //（不引入 tx.abort()，避免改变半提交时的可见行为）。
   #writeTx(storeName, mutate, { shouldBump = () => true } = {}) {
     const groupsName = DOMAIN_CONFIG[storeName].groupsName;
+    const countsName = this.#authorCountsName(storeName);
     return this.#openDB().then(
       (db) =>
         new Promise((resolve, reject) => {
-          const tx = db.transaction([storeName, groupsName], "readwrite");
-          mutate({ tx, store: tx.objectStore(storeName), groupsName, fail: reject });
+          const names = countsName ? [storeName, groupsName, countsName] : [storeName, groupsName];
+          const tx = db.transaction(names, "readwrite");
+          mutate({
+            tx,
+            store: tx.objectStore(storeName),
+            groupsName,
+            countsStore: countsName ? tx.objectStore(countsName) : null,
+            fail: reject,
+          });
           tx.oncomplete = () => {
             if (shouldBump()) this.#bumpRevision(storeName);
             resolve();
@@ -274,8 +410,11 @@ class Storage {
       if (item && item[keyPath] != null) unique.set(item[keyPath], item);
     }
     if (unique.size === 0) return;
-    return this.#writeTx(storeName, ({ tx, store, fail }) => {
+    const tracksAuthors = Boolean(this.#authorCountsName(storeName));
+    let orphanWritten = false;
+    await this.#writeTx(storeName, ({ tx, store, fail }) => {
       const deltas = new Map();
+      const authorDeltas = new Map();
       let pending = unique.size;
       for (const item of unique.values()) {
         const req = store.get(item[keyPath]);
@@ -284,19 +423,38 @@ class Storage {
           const nextGroup = this.#groupOf(item);
           if (!old) {
             this.#addDelta(deltas, nextGroup, 1);
+            if (tracksAuthors) {
+              this.#addAuthorDelta(authorDeltas, nextGroup, authorKeyOf(item), 1);
+            }
           } else {
             const prevGroup = this.#groupOf(old);
             if (prevGroup !== nextGroup) {
               this.#addDelta(deltas, prevGroup, -1);
               this.#addDelta(deltas, nextGroup, 1);
             }
+            if (tracksAuthors) {
+              const prevKey = authorKeyOf(old);
+              const nextKey = authorKeyOf(item);
+              if (prevGroup !== nextGroup || prevKey !== nextKey) {
+                this.#addAuthorDelta(authorDeltas, prevGroup, prevKey, -1);
+                this.#addAuthorDelta(authorDeltas, nextGroup, nextKey, 1);
+              }
+            }
+          }
+          if (tracksAuthors && this.#isAuthorOrphan(item)) {
+            orphanWritten = true;
+            this.#dropAuthorCountsMeta(tx, storeName);
           }
           store.put(item);
-          if (--pending === 0) this.#applyCountDeltas(tx, storeName, deltas);
+          if (--pending === 0) {
+            this.#applyCountDeltas(tx, storeName, deltas);
+            this.#applyAuthorDeltas(tx, storeName, authorDeltas);
+          }
         };
         req.onerror = () => fail(req.error);
       }
     });
+    if (orphanWritten) this.#invalidateAuthorCounts(storeName);
   }
 
   // 单事务字段级补丁：逐条 get → mergeFn(old, item) → put。
@@ -305,7 +463,7 @@ class Storage {
   // - 仅当分页键（uid/createTime/groupId/savedAt）变化才推进写入代际：同步刷新直链
   //   不改排序，照常 bump 会让作者数视图在每次 checkpoint 后 VIEW_EXPIRED 整域重载
   // 返回 { patched, skipped, keysChanged, ids }：ids 为实际写入的主键，供增量广播
-  async patchBatch(storeName, items, mergeFn, { bumpRevOnKeyChange = true } = {}) {
+  async patchBatch(storeName, items, mergeFn) {
     if (!DATA_STORES.has(storeName)) throw new Error("patchBatch: unknown data store " + storeName);
     const keyPath = STORES[storeName].keyPath;
     const unique = new Map();
@@ -317,13 +475,19 @@ class Storage {
       skipped = 0,
       keysChanged = false;
     if (unique.size === 0) return { patched, skipped, keysChanged, ids };
+    const tracksAuthors = Boolean(this.#authorCountsName(storeName));
+    let orphanWritten = false;
     await this.#writeTx(
       storeName,
       ({ tx, store, fail }) => {
         const deltas = new Map();
+        const authorDeltas = new Map();
         let pending = unique.size;
         const settle = () => {
-          if (--pending === 0) this.#applyCountDeltas(tx, storeName, deltas);
+          if (--pending === 0) {
+            this.#applyCountDeltas(tx, storeName, deltas);
+            this.#applyAuthorDeltas(tx, storeName, authorDeltas);
+          }
         };
         for (const item of unique.values()) {
           const req = store.get(item[keyPath]);
@@ -344,6 +508,8 @@ class Storage {
             }
             const prevGroup = this.#groupOf(old);
             const nextGroup = this.#groupOf(merged);
+            const prevKey = authorKeyOf(old);
+            const nextKey = authorKeyOf(merged);
             if (!old) {
               keysChanged = true;
               this.#addDelta(deltas, nextGroup, 1);
@@ -356,10 +522,19 @@ class Storage {
                 old.uid !== merged.uid ||
                 old.createTime !== merged.createTime ||
                 old.groupId !== merged.groupId ||
-                old.savedAt !== merged.savedAt
+                old.savedAt !== merged.savedAt ||
+                prevKey !== nextKey
               ) {
                 keysChanged = true;
               }
+            }
+            if (tracksAuthors && (!old || prevGroup !== nextGroup || prevKey !== nextKey)) {
+              if (old) this.#addAuthorDelta(authorDeltas, prevGroup, prevKey, -1);
+              this.#addAuthorDelta(authorDeltas, nextGroup, nextKey, 1);
+            }
+            if (tracksAuthors && this.#isAuthorOrphan(merged)) {
+              orphanWritten = true;
+              this.#dropAuthorCountsMeta(tx, storeName);
             }
             store.put(merged);
             ids.push(merged[keyPath]);
@@ -372,8 +547,9 @@ class Storage {
           };
         }
       },
-      { shouldBump: () => bumpRevOnKeyChange && keysChanged },
+      { shouldBump: () => keysChanged },
     );
+    if (orphanWritten) this.#invalidateAuthorCounts(storeName);
     return { patched, skipped, keysChanged, ids };
   }
 
@@ -381,16 +557,26 @@ class Storage {
     if (!DATA_STORES.has(storeName)) throw new Error("deleteBatch: unknown data store " + storeName);
     const unique = [...new Set(keys)];
     if (unique.length === 0) return;
-    return this.#writeTx(storeName, ({ tx, store, fail }) => {
+    const tracksAuthors = Boolean(this.#authorCountsName(storeName));
+    await this.#writeTx(storeName, ({ tx, store, fail }) => {
       const deltas = new Map();
+      const authorDeltas = new Map();
       let pending = unique.length;
       for (const key of unique) {
         const req = store.get(key);
         req.onsuccess = () => {
           const old = req.result;
-          if (old) this.#addDelta(deltas, this.#groupOf(old), -1);
+          if (old) {
+            this.#addDelta(deltas, this.#groupOf(old), -1);
+            if (tracksAuthors) {
+              this.#addAuthorDelta(authorDeltas, this.#groupOf(old), authorKeyOf(old), -1);
+            }
+          }
           store.delete(key);
-          if (--pending === 0) this.#applyCountDeltas(tx, storeName, deltas);
+          if (--pending === 0) {
+            this.#applyCountDeltas(tx, storeName, deltas);
+            this.#applyAuthorDeltas(tx, storeName, authorDeltas);
+          }
         };
         req.onerror = () => fail(req.error);
       }
@@ -399,10 +585,12 @@ class Storage {
 
   async clear(storeName) {
     if (!DATA_STORES.has(storeName)) throw new Error("clear: unknown data store " + storeName);
-    return this.#writeTx(storeName, ({ tx, store, groupsName }) => {
+    await this.#writeTx(storeName, ({ tx, store, groupsName, countsStore }) => {
       store.clear();
       this.#resetGroupCounts(tx, groupsName);
+      if (countsStore) countsStore.clear();
     });
+    this.#invalidateAuthorCounts(storeName);
   }
 
   // 索引键游标扫描：不反序列化记录值，逐条回调 (indexKey, primaryKey)。
@@ -425,6 +613,264 @@ class Storage {
         cursor.continue();
       };
       req.onerror = () => reject(req.error);
+    });
+  }
+
+  // ---------- 作者计数表（方案 C：持久计数 + 惰性簇） ----------
+
+  // 返回 { mode: "stats" | "legacy" | "incomplete" }。
+  // - stats：计数表可信，AuthorViews 走 rank + 惰性簇；
+  // - legacy：空 uid / 索引键类型混杂，回退现有内存视图；
+  // - incomplete：索引项数与记录数不符，上层抛 AUTHOR_VIEW_INCOMPLETE。
+  // stats 模式持久化 meta；legacy/incomplete 只按 rev 缓存，数据修复后可重新判定。
+  // seed/rebuild 共用收口：记录 seeded/dirty，并按 Promise identity 清理 pending。
+  // 调用方只负责构造“等待前序 + 执行 seed”的 Promise，状态机单点维护。
+  #trackAuthorCountSeed(storeName, run) {
+    const promise = run()
+      .then((result) => {
+        if (result.mode === "stats") {
+          this.#authorCountsSeeded.add(storeName);
+          this.#authorCountsDirty.delete(storeName);
+        } else {
+          this.#authorCountsSeeded.delete(storeName);
+          this.#authorCountsDirty.set(storeName, {
+            mode: result.mode,
+            rev: result.rev ?? this.getRevision(storeName),
+          });
+        }
+        return result;
+      })
+      .finally(() => {
+        if (this.#authorCountsSeeding.get(storeName) === promise) {
+          this.#authorCountsSeeding.delete(storeName);
+        }
+      });
+    this.#authorCountsSeeding.set(storeName, promise);
+    return promise;
+  }
+
+  async ensureAuthorCounts(storeName) {
+    const countsName = this.#authorCountsName(storeName);
+    if (!countsName) return { mode: "legacy" };
+    if (this.#authorCountsSeeded.has(storeName)) return { mode: "stats" };
+    const dirty = this.#authorCountsDirty.get(storeName);
+    if (dirty && dirty.rev === this.getRevision(storeName)) return { mode: dirty.mode };
+    const pending = this.#authorCountsSeeding.get(storeName);
+    if (pending) return pending;
+    return this.#trackAuthorCountSeed(
+      storeName,
+      () => this.#runAuthorCountSeed(storeName, false),
+    );
+  }
+
+  // 强制重建：忽略 meta，重扫索引键并整体覆盖计数表。
+  // 统计漂移（sum(counts) != 记录数）与运维修复走这里；并发 seed 会串行排队。
+  async rebuildAuthorCounts(storeName) {
+    const countsName = this.#authorCountsName(storeName);
+    if (!countsName) return { mode: "legacy" };
+    this.#authorCountsSeeded.delete(storeName);
+    this.#authorCountsDirty.delete(storeName);
+    const prev = this.#authorCountsSeeding.get(storeName);
+    return this.#trackAuthorCountSeed(
+      storeName,
+      () => (prev ? prev.catch(() => {}) : Promise.resolve())
+        .then(() => this.#runAuthorCountSeed(storeName, true)),
+    );
+  }
+
+  // 单事务 seed：索引键只读扫描 → 类型/空 uid/条目数判定 → 清表 → 写 A 行 + meta。
+  // 事务持有数据 store 的 readwrite 锁，seed 期间不会插入并发写；排队写提交后走差量。
+  #runAuthorCountSeed(storeName, force) {
+    const countsName = this.#authorCountsName(storeName);
+    if (!countsName) return Promise.resolve({ mode: "legacy", rev: 0 });
+    // 记录 seed 起点的 rev：脏模式缓存绑定它，seed 期间/之后任何写入都会让缓存过期并重新判定
+    const revAtStart = this.getRevision(storeName);
+    return this.#openDB().then(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction([storeName, countsName], "readwrite");
+          const dataStore = tx.objectStore(storeName);
+          const countsStore = tx.objectStore(countsName);
+          let result = null;
+          const finish = (mode) => {
+            result = { mode };
+          };
+          const seed = () => {
+            const counts = new Map(); // groupId -> Map<authorKey, count>
+            let indexed = 0;
+            let emptyUid = 0;
+            let typeDirty = false;
+            let expected = -1;
+            const countReq = dataStore.count();
+            countReq.onsuccess = () => {
+              expected = countReq.result || 0;
+            };
+            countReq.onerror = () => reject(countReq.error);
+            const cursorReq = dataStore.index("groupId_uid_sort").openKeyCursor();
+            cursorReq.onsuccess = () => {
+              const cursor = cursorReq.result;
+              if (cursor) {
+                const key = cursor.key;
+                indexed++;
+                if (
+                  typeof key[0] !== "string" ||
+                  typeof key[1] !== "string" ||
+                  typeof key[2] !== "number" ||
+                  typeof key[3] !== "number" ||
+                  typeof key[4] !== "string"
+                ) {
+                  typeDirty = true;
+                }
+                if (key[1] === "") {
+                  emptyUid++;
+                } else if (!typeDirty) {
+                  let byKey = counts.get(key[0]);
+                  if (!byKey) {
+                    byKey = new Map();
+                    counts.set(key[0], byKey);
+                  }
+                  byKey.set(key[1], (byKey.get(key[1]) || 0) + 1);
+                }
+                cursor.continue();
+                return;
+              }
+              const total = expected >= 0 ? expected : countReq.result || 0;
+              const mode =
+                typeDirty || emptyUid > 0
+                  ? "legacy"
+                  : indexed !== total
+                    ? "incomplete"
+                    : "stats";
+              countsStore.clear();
+              if (mode !== "stats") {
+                finish(mode);
+                return;
+              }
+              for (const [gid, byKey] of counts) {
+                for (const [key, count] of byKey) {
+                  countsStore.put({ groupId: gid, key, count });
+                }
+              }
+              countsStore.put({
+                groupId: AUTHOR_COUNT_META_GROUP,
+                key: AUTHOR_COUNT_META_KEY,
+                count: 1,
+                mode: "stats",
+                seededAt: Date.now(),
+              });
+              finish("stats");
+            };
+            cursorReq.onerror = () => reject(cursorReq.error);
+          };
+          if (force) {
+            seed();
+          } else {
+            const metaReq = countsStore.get(AUTHOR_COUNT_META_REF);
+            metaReq.onsuccess = () => {
+              const meta = metaReq.result;
+              if (meta && meta.count === 1 && meta.mode === "stats") {
+                finish("stats");
+                return;
+              }
+              seed();
+            };
+            metaReq.onerror = () => reject(metaReq.error);
+          }
+          tx.oncomplete = () =>
+            resolve(result ? { ...result, rev: revAtStart } : { mode: "stats", rev: revAtStart });
+          tx.onerror = () => reject(tx.error);
+        }),
+    );
+  }
+
+  // 读某组分组的作者计数（"all" 跨组聚合）；调用方保证当前处于 stats 模式。
+  async readAuthorCounts(storeName, groupId) {
+    const countsName = this.#authorCountsName(storeName);
+    if (!countsName) return [];
+    const db = await this.#openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(countsName, "readonly");
+      const store = tx.objectStore(countsName);
+      const req =
+        groupId === "all"
+          ? store.getAll()
+          : store.getAll(IDBKeyRange.bound([groupId], [groupId, []]));
+      req.onsuccess = () => {
+        const rows = req.result || [];
+        if (groupId !== "all") {
+          resolve(
+            rows
+              .filter((row) => row.groupId === groupId)
+              .map((row) => ({ key: row.key, count: Number(row.count) || 0 })),
+          );
+          return;
+        }
+        const map = new Map();
+        for (const row of rows) {
+          if (row.groupId === AUTHOR_COUNT_META_GROUP) continue;
+          map.set(row.key, (map.get(row.key) || 0) + (Number(row.count) || 0));
+        }
+        resolve([...map].map(([key, count]) => ({ key, count })));
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  // 按作者簇惰性读取主键：单 readonly 事务内逐簇 openKeyCursor(prev)，
+  // 索引序即簇内序（createTime 降 → savedAt 降 → awemeId 降），不再内存排序。
+  // clusters: [{ key, skip, take }]；返回 { ids, short }，short = 实际键数少于 skip + take。
+  async readAuthorClusterIds(storeName, groupId, clusters) {
+    if (!clusters || clusters.length === 0) return { ids: [], short: false };
+    const db = await this.#openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, "readonly");
+      const indexName = groupId === "all" ? "uid_sort" : "groupId_uid_sort";
+      const index = tx.objectStore(storeName).index(indexName);
+      const ids = [];
+      let short = false;
+      let cursorIndex = 0;
+      const run = () => {
+        while (cursorIndex < clusters.length) {
+          const cluster = clusters[cursorIndex++];
+          const skip = Math.max(0, Number(cluster.skip) || 0);
+          const take = Math.max(0, Number(cluster.take) || 0);
+          if (take === 0) continue;
+          const range =
+            groupId === "all"
+              ? IDBKeyRange.bound([cluster.key], [cluster.key, []])
+              : IDBKeyRange.bound([groupId, cluster.key], [groupId, cluster.key, []]);
+          const req = index.openKeyCursor(range, "prev");
+          // skip 用 advance 一次跳过（浏览器内部推进，避免逐条 continue 的 JS 回调）；
+          // skip=0 时首条即目标，直接进入收集分支
+          let skipDone = skip === 0;
+          let taken = 0;
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (!cursor) {
+              if (taken < take) short = true;
+              run();
+              return;
+            }
+            if (!skipDone) {
+              skipDone = true;
+              cursor.advance(skip);
+              return;
+            }
+            ids.push(cursor.primaryKey);
+            taken++;
+            if (taken >= take) {
+              run();
+              return;
+            }
+            cursor.continue();
+          };
+          req.onerror = () => reject(req.error);
+          return;
+        }
+      };
+      tx.oncomplete = () => resolve({ ids, short });
+      tx.onerror = () => reject(tx.error);
+      run();
     });
   }
 
@@ -523,10 +969,6 @@ class Storage {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-  }
-
-  async estimate() {
-    return navigator.storage.estimate();
   }
 }
 const storage = new Storage();

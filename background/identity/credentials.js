@@ -3,6 +3,7 @@
 import { CONFIG, utils } from "../core.js";
 import { tabBridge } from "./tab-bridge.js";
 import { ABogus, Crypto } from "./crypto.js";
+import { computeLocalBrowserFeatures } from "./browser-features.js";
 
 // jar 内存镜像跟踪的三个身份 cookie 名：任一在 douyin.com 域变更即失效镜像
 //（cookies.onChanged 精确失效，保持这三键原「逐请求实时 jar 读」的换号/轮换时效——
@@ -23,8 +24,17 @@ const JAR_IDENTITY_COOKIE_NAMES = new Set(["webid", "UIFID", "odin_tt"]);
 class Credentials {
   #abOgus = null;
   #abOgusFor = null; // #abOgus 构建所用的 features 对象引用（代数判据：镜像换了对象即重建）
-  #cachedClockSkew = 0;
-  #clockSkewTime = 0;
+  // —— 本地校时（2026-11-29 定案，取代原「HEAD douyin.com 取 Date」的联网校时）——
+  // 前提：扩展与抖音页面同机同钟，页面能签过即说明本机时钟在服务端容忍窗口内；
+  // 校时不需要额外网络请求：任何 API 响应都带 Date（秒级），拿到即回填偏移。
+  // 语义：0 = 完全信本机时钟（页面同款）；非 0 = 从真实响应 Date 学到的偏移。
+  // 持久化到 chrome.storage.session：SW 回收后首请求沿用上次偏移（免一次被拒重试），
+  // 浏览器重启即清空，与「无跨重启陈旧」原口径一致；落盘按 60s 节流。
+  #clockSkew = 0;
+  #clockSkewAt = 0; // 学到偏移时的本机时刻（时钟回拨检测 + 落盘新鲜度）
+  #clockSkewLoaded = false; // session 快照是否已懒加载（失败也不重试，内存学习仍生效）
+  #clockSkewLoading = null; // 懒加载单飞：冷启动并发请求共用同一次 session 读
+  #clockSkewPersistAt = 0; // 上次落盘时刻（节流）
   // webid 刷新单飞：并发任务同时命中 403 时只发一次刷新，全部复用同一结果
   #webIdRefresh = null;
   // —— SW 内存镜像（undefined=未加载，加载后为 string/object，"" 表示「已加载且无值」）——
@@ -41,7 +51,7 @@ class Credentials {
       if (area !== "local") return;
       if ("browserFeatures" in changes) this.#bfCache = undefined;
       if ("savedCookie" in changes) this.#cookieCache = undefined;
-      if ("savedMsToken" in changes) this.#msTokenCache = undefined;
+      if ("savedMsToken" in changes || "savedMsTokenSource" in changes) this.#msTokenCache = undefined;
       if ("savedWebId" in changes) this.#savedWebIdCache = undefined;
     });
     chrome.cookies.onChanged.addListener((changeInfo) => {
@@ -63,13 +73,24 @@ class Credentials {
   }
 
   // browserFeatures 内存镜像读取（ensureABogus/buildBaseParams 与独立模式收藏鉴权共用；
-  // GET_BROWSER_FEATURES 消息处理器复用）
+  // GET_BROWSER_FEATURES 消息处理器复用）。捕获值优先，缺失字段用 SW 本地纯算补齐；
+  // 纯算不做持久化覆盖，只在内存/安装入口合并。
   async getFeatures() {
     if (this.#bfCache === undefined) {
       const { browserFeatures } = await chrome.storage.local.get("browserFeatures");
-      this.#bfCache = browserFeatures || null;
+      this.#bfCache = await this.#mergeFeatures(browserFeatures);
     }
     return this.#bfCache;
+  }
+
+  async #mergeFeatures(features) {
+    let pure = null;
+    try {
+      pure = await computeLocalBrowserFeatures();
+    } catch (e) {
+      console.warn("[DY] local browserFeatures failed:", e?.message);
+    }
+    return { ...(pure || {}), ...(features || {}) };
   }
 
   // savedCookie 快照内存镜像读取（独立请求 NO_COOKIE 门禁 / msToken 兜底提取 /
@@ -82,20 +103,64 @@ class Credentials {
     return this.#cookieCache;
   }
 
+  // 本地校时读取（零网络请求）：默认 0，有历史学习值时返回该偏移。
+  // 首次调用懒加载一次 session 快照（1 次 IPC，远小于原联网校时的往返）；单飞避免
+  // 冷启动并发请求各读一次、也避免后到者误用 0 签名。
   async getClockSkew() {
-    if (Date.now() - this.#clockSkewTime < 300000) return this.#cachedClockSkew;
-    try {
-      const t0 = Date.now();
-      const resp = await fetch("https://www.douyin.com/", { method: "HEAD", cache: "no-store" });
-      const date = resp.headers.get("Date");
-      if (date) {
-        const serverTime = new Date(date).getTime();
-        const t1 = Date.now();
-        this.#cachedClockSkew = serverTime - Math.round((t0 + t1) / 2);
+    if (!this.#clockSkewLoaded) {
+      if (!this.#clockSkewLoading) {
+        this.#clockSkewLoading = this.#loadClockSkew().finally(() => {
+          this.#clockSkewLoading = null;
+        });
       }
-    } catch {}
-    this.#clockSkewTime = Date.now();
-    return this.#cachedClockSkew;
+      await this.#clockSkewLoading;
+    }
+    return this.#clockSkew;
+  }
+
+  async #loadClockSkew() {
+    try {
+      const { clockSkew } = await chrome.storage.session.get("clockSkew");
+      // 本机钟被往回拨过（Date.now 早于记录时刻）时旧偏移不可信，丢弃，等下一次响应重学
+      if (
+        this.#clockSkewAt === 0 &&
+        clockSkew &&
+        Number.isFinite(clockSkew.skew) &&
+        Number.isFinite(clockSkew.at) &&
+        Date.now() - clockSkew.at >= 0
+      ) {
+        this.#clockSkew = clockSkew.skew;
+        this.#clockSkewAt = clockSkew.at;
+      }
+    } catch (_e) {
+      // storage.session 不可用（理论上不会）时按 0 走，内存学习仍生效
+    } finally {
+      this.#clockSkewLoaded = true;
+    }
+  }
+
+  // 从真实响应回填钟差（本地校时核心）：Date 只到秒，用往返中点估计本机时刻再作差。
+  // 只喂本项目 API 响应：query 每次唯一（含 a_bogus/timestamp），不会命中 HTTP 缓存，
+  // Date 必定是新鲜的服务端时间；解析失败/缺头静默忽略。
+  // 节流策略：1s 内的抖动不算新偏移（Date 量化 + RTT 误差本就在这个量级），
+  // 避免每个响应都把偏移刷成噪声值；material 变化（≥1s）才更新并（每 60s）落盘。
+  noteServerDate(dateHeader, sentAt = 0, receivedAt = 0) {
+    if (!dateHeader) return;
+    const serverTime = Date.parse(dateHeader);
+    if (!Number.isFinite(serverTime)) return;
+    const localNow = receivedAt || Date.now();
+    const localTime = sentAt > 0 ? (sentAt + localNow) / 2 : localNow;
+    const skew = Math.round(serverTime - localTime);
+    if (this.#clockSkewAt > 0 && Math.abs(skew - this.#clockSkew) < 1000) return;
+    this.#clockSkew = skew;
+    this.#clockSkewAt = localNow;
+    this.#clockSkewLoaded = true;
+    if (localNow - this.#clockSkewPersistAt >= 60000) {
+      this.#clockSkewPersistAt = localNow;
+      try {
+        chrome.storage.session.set({ clockSkew: { skew, at: localNow } }).catch(() => {});
+      } catch (_e) {}
+    }
   }
 
   // 仅供 IndependentClient.request 调用：对完整查询串（含 msToken/uifid/odin_tt，不含 a_bogus）签名。
@@ -168,20 +233,37 @@ class Credentials {
 
   async getMsToken() {
     if (this.#msTokenCache === undefined) {
-      const { savedMsToken } = await chrome.storage.local.get("savedMsToken");
-      if (savedMsToken) {
+      const { savedMsToken, savedMsTokenSource } = await chrome.storage.local.get([
+        "savedMsToken",
+        "savedMsTokenSource",
+      ]);
+      // 只接受真实来源：页面/浏览器 Cookie（cookie）或 mssdk 兑换（mssdk）。
+      // 旧版本可能把随机兜底值写进 savedMsToken；没有 source 的一律视为不可信并清除。
+      const trusted = savedMsTokenSource === "cookie" || savedMsTokenSource === "mssdk";
+      if (savedMsToken && trusted) {
         this.#msTokenCache = savedMsToken;
       } else {
+        if (savedMsToken) {
+          await chrome.storage.local.remove(["savedMsToken", "savedMsTokenTime", "savedMsTokenSource"]);
+        }
         let msToken = await this.fetchMsToken();
+        let source = msToken ? "cookie" : "";
         if (!msToken) {
           msToken = await this.mintMsToken();
+          source = msToken ? "mssdk" : "";
           console.info("[DY] msToken: mssdk 兑换" + (msToken ? "成功" : "失败"));
         }
         if (!msToken) {
-          console.warn("[DY] msToken: 使用随机兜底（严格端点可能 403）");
-          msToken = Crypto.generateRandomMsToken();
+          // 严格端点不认随机值；这里不再生成假 token，直接省略 msToken。
+          console.warn("[DY] msToken: 无可用真 token，省略 msToken（不回退随机值）");
+          this.#msTokenCache = "";
+          return "";
         }
-        await chrome.storage.local.set({ savedMsToken: msToken, savedMsTokenTime: Date.now() });
+        await chrome.storage.local.set({
+          savedMsToken: msToken,
+          savedMsTokenTime: Date.now(),
+          savedMsTokenSource: source,
+        });
         this.#msTokenCache = msToken;
       }
     }
@@ -315,7 +397,33 @@ class Credentials {
   }
 
   async buildBaseParams(extra = {}) {
-    const bf = (await this.getFeatures()) || {};
+    const bf = await this.getFeatures();
+    // 缺特征时不再用 cpu=8 / 1536x864 / Edge 149 这类硬编码默认值伪造；
+    // 捕获和 SW 纯算都拿不到时明确报错，避免指纹自相矛盾。
+    const required = [
+      "userAgent",
+      "platform",
+      "browserLanguage",
+      "browserName",
+      "browserVersion",
+      "engineName",
+      "osName",
+      "cpuCoreNum",
+      "deviceMemory",
+      "screenWidth",
+      "screenHeight",
+    ];
+    const missing = bf
+      ? required.filter(
+          (k) => bf[k] === undefined || bf[k] === null || bf[k] === "" || bf[k] === 0,
+        )
+      : required;
+    if (missing.length) {
+      const err = new Error("NO_BROWSER_FEATURES");
+      err.hint =
+        "缺少浏览器特征（" + missing.join(", ") + "），请打开抖音页面刷新，或确认扩展的 system.display 权限";
+      throw err;
+    }
     const webid = await this.getWebId();
     const jar = await this.#loadJarIdentity(); // getWebId 已加载镜像，稳态零 IPC
     const savedCookie = await this.getSavedCookie();
@@ -342,19 +450,19 @@ class Credentials {
       cookie_enabled: "true",
       platform: "PC",
       publish_video_strategy_type: "2",
-      cpu_core_num: String(bf.cpuCoreNum || 8),
-      screen_width: String(bf.screenWidth || 1536),
-      screen_height: String(bf.screenHeight || 864),
-      browser_language: bf.browserLanguage || "zh-CN",
-      browser_platform: bf.platform || "Win32",
-      browser_name: bf.browserName || "Edge",
-      browser_version: bf.browserVersion || "149",
+      cpu_core_num: String(bf.cpuCoreNum),
+      screen_width: String(bf.screenWidth),
+      screen_height: String(bf.screenHeight),
+      browser_language: String(bf.browserLanguage),
+      browser_platform: String(bf.platform),
+      browser_name: String(bf.browserName),
+      browser_version: String(bf.browserVersion),
       browser_online: "true",
-      engine_name: bf.engineName || "Blink",
-      engine_version: bf.engineVersion || "149",
-      os_name: bf.osName || "Windows",
-      os_version: bf.osVersion || "10",
-      device_memory: String(bf.deviceMemory || 16),
+      engine_name: String(bf.engineName),
+      engine_version: String(bf.engineVersion || bf.browserVersion),
+      os_name: String(bf.osName),
+      os_version: String(bf.osVersion || ""),
+      device_memory: String(bf.deviceMemory),
       downlink: "10",
       effective_type: "4g",
       round_trip_time: "200",
@@ -374,7 +482,7 @@ class Credentials {
   // 由 inject 捕获浏览器特性后重建 ABogus 实例（页面注入路径）
   async captureBrowserFeatures(message, sendResponse) {
     if (message.features) {
-      await this.#installFeatures(message.features);
+      await this.#installFeatures(await this.#mergeFeatures(message.features));
       this.#autoRefreshCredentials();
     }
     sendResponse({ ok: true });
@@ -383,11 +491,16 @@ class Credentials {
   // —— 客户端凭据/特性/Cookie/缓存时间戳的读取与刷新（吸收原 route 内 8 个内联处理器）——
 
   async refreshMsToken(sendResponse) {
-    await chrome.storage.local.remove(["savedMsToken", "savedMsTokenTime"]);
-    this.#msTokenCache = undefined; // 写穿失效，getMsToken 走原三分支重取
+    await chrome.storage.local.remove(["savedMsToken", "savedMsTokenTime", "savedMsTokenSource"]);
+    this.#msTokenCache = undefined; // 写穿失效，getMsToken 走真 token 重取
     const msToken = await this.getMsToken();
     const { savedMsTokenTime } = await chrome.storage.local.get("savedMsTokenTime");
-    sendResponse?.({ ok: true, msToken, time: savedMsTokenTime || null });
+    sendResponse?.({
+      ok: !!msToken,
+      msToken,
+      time: savedMsTokenTime || null,
+      ...(msToken ? {} : { error: "NO_MSTOKEN", hint: "未获得真 msToken，请打开抖音页面刷新后重试" }),
+    });
   }
 
   async refreshWebId(sendResponse) {
@@ -402,8 +515,9 @@ class Credentials {
     await chrome.storage.local.remove(["browserFeatures", "browserFeaturesTime"]);
     const resp = await tabBridge.sendAsync("REQUEST_CAPTURE_BROWSER_FEATURES", { timeout: 10000 });
     if (resp?.ok && resp.features) {
-      await this.#installFeatures(resp.features);
-      sendResponse({ ok: true, features: resp.features, time: Date.now() });
+      const features = await this.#mergeFeatures(resp.features);
+      await this.#installFeatures(features);
+      sendResponse({ ok: true, features, time: Date.now() });
     } else {
       sendResponse({ ok: false, error: resp?.error || "CAPTURE_FAILED", hint: "请打开抖音页面后重试" });
     }
@@ -425,6 +539,19 @@ class Credentials {
     sendResponse({ ok: true, features: (await this.getFeatures()) || null });
   }
 
+  // 纯算 browserFeatures（SW 本地 + system.display）；可选传入 securityKey 或
+  // ecPublicKeyPem 补齐 s_sdk_cert_key 对应的字段。未接入请求路径，供 auto/诊断使用。
+  async deriveBrowserFeatures(sendResponse, options = {}) {
+    try {
+      const features = await computeLocalBrowserFeatures(options);
+      sendResponse?.({ ok: true, features });
+      return features;
+    } catch (e) {
+      sendResponse?.({ ok: false, error: e.message });
+      return null;
+    }
+  }
+
   async getCookieInfo(sendResponse) {
     const savedCookie = await this.getSavedCookie();
     if (!savedCookie) return sendResponse({ ok: true, pairs: [], hasSessionid: false, time: null });
@@ -441,8 +568,8 @@ class Credentials {
   }
 
   async getCacheTimes(sendResponse) {
-    const { savedMsTokenTime, savedWebIdTime, browserFeaturesTime, savedCookieTime } =
-      await chrome.storage.local.get(["savedMsTokenTime", "savedWebIdTime", "browserFeaturesTime", "savedCookieTime"]);
+    const { savedMsTokenTime, savedWebIdTime, browserFeaturesTime, savedCookieTime, favoriteGuardTime } =
+      await chrome.storage.local.get(["savedMsTokenTime", "savedWebIdTime", "browserFeaturesTime", "savedCookieTime", "favoriteGuardTime"]);
     sendResponse({
       ok: true,
       times: {
@@ -450,6 +577,7 @@ class Credentials {
         webId: savedWebIdTime || null,
         browserFeatures: browserFeaturesTime || null,
         cookie: savedCookieTime || null,
+        favoriteGuard: favoriteGuardTime || null,
       },
     });
   }

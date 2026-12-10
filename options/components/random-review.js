@@ -11,7 +11,9 @@ class RandomReview {
   #config = { sourceDomain: "works", count: config.RANDOM_REVIEW_DEFAULT_COUNT };
   #ready;
   #startToken = 0;
-  // 顶栏回顾控件（回顾域下取代分组按钮组）：来源下拉 + 抽取数量，变更即持久化
+  // 防重入：保存批次 → 重载回顾域期间 state.review 仍是旧批，连点会用过期排除集
+  #busy = false;
+  // 顶栏回顾控件（回顾域下占据域/组别面包屑后的位置）：来源下拉 + 抽取数量，变更即持久化
   #sourceMenu = null;
 
   constructor() {
@@ -88,42 +90,89 @@ class RandomReview {
     return { ...this.#config };
   }
 
-  // 单一「随机回顾」入口：有当前批次时优先排除本批记录；排除后无新数据则允许整批重抽
+  // 单一「随机回顾」入口：background 按 reviewSeen 去重窗口抽样（跨批次、跨来源域共享主键空间），
+  // options 只附带屏幕上的当前批次作为额外排除；整池看完由 background 重置并回 reset。
   async randomize() {
+    return this.#draw("replace");
+  }
+
+  // 「随机增加」：保留当前批次，把新抽到的记录追加进去（受批次上限约束）
+  async append() {
+    return this.#draw("append");
+  }
+
+  // 抽样 → 落库的共用流程：replace 整批替换 / append 在原批次后追加。
+  // 追加仅允许同一来源域（混合作品/作者会让回顾域卡片视图错配），容量按上限扣减。
+  async #draw(mode) {
     if (state.domain !== config.REVIEW_DOMAIN) return;
+    if (this.#busy) return;
+    this.#busy = true;
+    const append = mode === "append";
     const token = ++this.#startToken;
-    const { sourceDomain, count } = await this.getConfig();
-    // 主键必须按“本次来源域”取，不能按当前回顾批次类型取：首次从空回顾域切到关注/候选
-    // 时 state.reviewKind 仍是 works，会把作者记录用 awemeId 映射成空数组，导致批次写空。
-    const idKey = config.AUTHOR_RECORD_DOMAINS.includes(sourceDomain) ? "uid" : "awemeId";
-    const currentIds =
-      sourceDomain === state.reviewSourceDomain
-        ? state.review.map((item) => item[idKey]).filter(Boolean)
-        : [];
     try {
-      let res = await services.pickRandomRecords({
+      const { sourceDomain, count: configured } = await this.getConfig();
+      const sourceLabel = config.DOMAINS_META[sourceDomain].label;
+      if (append && state.reviewSourceDomain && state.reviewSourceDomain !== sourceDomain) {
+        dialog.showToast(
+          `当前批次来源为「${config.DOMAINS_META[state.reviewSourceDomain]?.label || state.reviewSourceDomain}」，请改用「随机替换」`,
+          "error",
+        );
+        return;
+      }
+      // 主键必须按“本次来源域”取，不能按当前回顾批次类型取：首次从空回顾域切到关注/候选
+      // 时 state.reviewKind 仍是 works，会把作者记录用 awemeId 映射成空数组，导致批次写空。
+      const idKey = config.AUTHOR_RECORD_DOMAINS.includes(sourceDomain) ? "uid" : "awemeId";
+      const currentIds =
+        sourceDomain === state.reviewSourceDomain
+          ? state.review.map((item) => item[idKey]).filter(Boolean)
+          : [];
+      // 追加容量 = 上限 − 当前批次条数；已达上限时直接提示，不发抽样请求
+      const count = append
+        ? Math.min(configured, config.RANDOM_REVIEW_MAX_COUNT - currentIds.length)
+        : configured;
+      if (count <= 0) {
+        dialog.showToast(`回顾批次已达 ${config.RANDOM_REVIEW_MAX_COUNT} 条上限`, "info");
+        return;
+      }
+      const res = await services.pickRandomRecords({
         domain: sourceDomain,
         count,
         excludeIds: currentIds,
       });
       if (token !== this.#startToken) return;
-      if ((!res.items || res.items.length === 0) && currentIds.length > 0) {
-        // 当前批次已抽完：允许重新开始（可能与上一批重复）
-        res = await services.pickRandomRecords({ domain: sourceDomain, count, excludeIds: [] });
-        if (token !== this.#startToken) return;
-      }
       if (!res.items || res.items.length === 0) {
-        dialog.showToast(`「${config.DOMAINS_META[sourceDomain].label}」域暂无可回顾的数据`, "info");
+        dialog.showToast(
+          append ? `「${sourceLabel}」域暂无可增加的数据` : `「${sourceLabel}」域暂无可回顾的数据`,
+          "info",
+        );
         return;
+      }
+      if (res.reset) {
+        dialog.showToast("回顾库已看完一轮，已重新开始", "info");
+      } else if (Number.isFinite(res.eligible) && res.eligible < count) {
+        // 剩余不足一批：本批已全部取出并缩水，必须显式提示，避免被误读为抽取数量失效
+        dialog.showToast(`本轮仅剩 ${res.eligible} 条未回顾，已全部取出`, "info");
       }
       const saved = await services.saveReviewBatch({
         sourceDomain,
         sourceIds: res.items.map((item) => item[idKey]).filter(Boolean),
         groupId: state.currentGroupId,
+        mode,
       });
       if (!saved || saved.ok !== true) {
-        dialog.showToast("回顾批次保存失败: " + (saved?.error || "未知错误"), "error");
+        const msg =
+          saved?.error === "SOURCE_DOMAIN_MISMATCH"
+            ? "当前批次来源与所选来源不一致，请改用「随机替换」"
+            : "回顾批次保存失败: " + (saved?.error || "未知错误");
+        dialog.showToast(msg, "error");
         return;
+      }
+      // 容量在 background 侧最终裁决：抽取期间批次可能被其他入口改变
+      if (append && Number.isFinite(saved.added) && saved.added < res.items.length) {
+        dialog.showToast(
+          `回顾批次已达 ${config.RANDOM_REVIEW_MAX_COUNT} 条上限，本次仅增加 ${saved.added} 条`,
+          "info",
+        );
       }
       await appShell.reloadCurrentDomain();
     } catch (err) {
@@ -131,6 +180,8 @@ class RandomReview {
       if (token === this.#startToken) {
         dialog.showToast("随机抽取失败，请重试", "error");
       }
+    } finally {
+      this.#busy = false;
     }
   }
 

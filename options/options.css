@@ -18,30 +18,54 @@ body {
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
+  font-family: var(--ui-font-ui);
   background: var(--dy-bg);
   color: var(--dy-text);
-  font-size: 14px;
+  font-size: var(--dy-fs-body);
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-  /* 两列：主列 + 右侧导航轨；两行：顶栏 + 主体。导航轨跨两行，从顶到底铺满 */
+  /* 两行（顶栏 + 主体）× 三列（左导航轨 + 主列 + 右侧作品栏坞）。
+     2026-12-08：顶栏自「通栏」改为「左轨 + 主列」两列（1 / 3），右侧作品栏坞独占第三列、
+     跨顶栏与主体两行——作品栏与分割条自此从视口顶端贯穿到底，顶栏止于其左缘；
+     左导航轨仍只占第二行（顶栏下缘起）。
+     首列取 --rail-live-width（固定 48：纯图标收起态，不提供展开）；
+     第三列为 auto：宽度由坞内「6px 分割条 + 侧栏自身 inline 宽」撑出，收起时坞整体
+     display:none、第三列塌到 0（顶栏随之铺到窗口右缘） */
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--right-sidebar-width);
+  grid-template-columns: var(--rail-live-width) minmax(0, 1fr) auto;
   grid-template-rows: auto minmax(0, 1fr);
 }
 
 #topBar {
-  grid-column: 1;
+  grid-column: 1 / 3;
   grid-row: 1;
 }
 
 #appBody {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.nav-rail {
   grid-column: 1;
   grid-row: 2;
 }
 
-.right-sidebar {
-  grid-column: 2;
+/* 右侧作品栏坞：第三列、跨两行（自视口顶端到底部）。内部仍是「分割条 + 面板」的
+   flex 兄弟结构，侧栏宽度/拖拽/点击切换逻辑与旧 content-row 内完全一致 */
+.right-dock {
+  grid-column: 3;
   grid-row: 1 / -1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 收起态（侧栏宽 0）：整坞不占位，第三列归 0——顶栏因此铺满到窗口右缘，
+   不留 6px 空白缝。分割条在收起态本就不提供拖拽展开（展开只经显式入口），
+   随坞一起隐藏不损失任何手势 */
+.right-dock:has(> .sidebar.sidebar-zero) {
+  display: none;
 }
 
 input,
@@ -55,60 +79,147 @@ optgroup {
 /* ===== CSS 变量 ===== */
 /* L1 primitive：全站唯一写死数值的地方；语义层只允许 var() 引用 */
 :root {
-  /* 色板 */
-  --dy-c-bg-0: #12131c;
-  --dy-c-bg-1: #181924;
-  --dy-c-bg-2: #1e1f2b;
-  --dy-c-bg-3: #252735;
-  --dy-c-bg-4: #2a2c3a;
-  --dy-c-white: #ffffff;
+  color-scheme: light dark;
+
+  /* ===== Apple 语义调色板（浅色基准） ===== */
+  /* 表面：画布 / 卡片 / 侧栏面板 / 顶栏 / 弹层 / 分组底 */
+  --ui-bg-canvas: #f2f2f5;
+  --ui-bg-surface: #ffffff;
+  --ui-bg-panel: #ececef;
+  --ui-bg-toolbar: #fbfbfd;
+  --ui-bg-elevated: #ffffff;
+  --ui-bg-hover: rgba(118, 118, 128, 0.1);
+  --ui-overlay: rgba(0, 0, 0, 0.28);
+  --ui-toast-bg: rgba(255, 255, 255, 0.86);
+
+  /* 文本：label / secondaryLabel / tertiaryLabel / disabled */
+  --ui-label: #1d1d1f;
+  --ui-label-2: #515154;
+  --ui-label-3: #6e6e73;
+
+  /* 分隔与填充（fill 四档，对应 8/12/18/26%） */
+  --ui-separator: rgba(60, 60, 67, 0.16);
+  --ui-separator-strong: rgba(60, 60, 67, 0.28);
+  --ui-fill-1: rgba(118, 118, 128, 0.08);
+  --ui-fill-2: rgba(118, 118, 128, 0.12);
+  --ui-fill-3: rgba(118, 118, 128, 0.18);
+
+  /* 强调与语义色（红只给破坏性，紫不再表示运行态） */
+  --ui-accent: #007aff;
+  --ui-accent-text: #0066cc;
+  --ui-accent-hover: #0071e3;
+  --ui-accent-press: #0062cc;
+  --ui-accent-soft: rgba(0, 122, 255, 0.14);
+  --ui-red: #ff3b30;
+  --ui-red-text: #d70015;
+  --ui-red-soft: rgba(255, 59, 48, 0.1);
+  --ui-green: #34c759;
+  --ui-green-text: #248a3d;
+  --ui-green-soft: rgba(52, 199, 89, 0.12);
+  --ui-orange: #ff9500;
+  --ui-purple-text: #8944ab;
+  --ui-purple-soft: rgba(175, 82, 222, 0.12);
+
+  /* 墨色叠加：浅色=黑墨水，深色=白墨水；组件继续消费 --dy-w-* */
+  --ui-ink-04: rgba(0, 0, 0, 0.03);
+  --ui-ink-08: rgba(0, 0, 0, 0.05);
+  --ui-ink-12: rgba(0, 0, 0, 0.08);
+  --ui-ink-16: rgba(0, 0, 0, 0.1);
+  --ui-ink-20: rgba(0, 0, 0, 0.12);
+  --ui-ink-35: rgba(0, 0, 0, 0.35);
+  --ui-ink-55: rgba(0, 0, 0, 0.55);
+  --ui-ink-72: rgba(0, 0, 0, 0.72);
+  --ui-ink-90: rgba(0, 0, 0, 0.9);
+
+  /* 几何：控件 32、左侧图标轨固定 60、圆角 6/8/10/12/16。
+     2026-12-05 曾整体抬一档（52/36/34）去补 90% 缩放的物理尺寸；2026-12-08 起改为
+     「紧凑档」：条高 48（= 8 + 32 + 8）、图标按钮 32（= --ui-bar-row，跟随条高自动推导）、
+     工具条左右 12、大控件 32。全部落在 4pt 网格内，等于 macOS 大工具栏 + 桌面指针尺寸，
+     不再借 iPadOS 的 44pt 触摸余量；点击目标下限仍是 28（桌面指针），不得再往下压 */
+  --ui-bar-h: 48px;
+  --ui-bar-pad: 8px;
+  --ui-bar-pad-x: 8px;
+  --ui-bar-row: calc(var(--ui-bar-h) - var(--ui-bar-pad) * 2);
+  --ui-ctl-h: 32px;
+  --ui-ctl-h-lg: 32px;
+  --ui-icon: 22px;
+  /* 导航轨 48 = 8 + 32 + 8：2026-12-08 由 60（14+32+14）收到 48，与顶栏 48 高的
+     「8 + 按钮 + 8」完全同构——左轨左右留白与顶栏上下留白从此都是 8px，
+     消除「竖条比横条松」的观感差。按钮仍在轨内水平居中（48 − 32 = 16，两侧各 8） */
+  --ui-rail-w-collapsed: 48px;
+  /* 圆角刻度：6/8/10/12/16 五档；0（直角）、50%（正圆）、999（胶囊）属形状例外，不参与刻度 */
+  --ui-r-sm: 6px;
+  --ui-r-md: 8px;
+  --ui-r-lg: 10px;
+  --ui-r-xl: 12px;
+  --ui-r-2xl: 16px;
+
+  /* 兼容层：旧原语名 → Apple 语义（消费点零改动） */
+  --dy-c-bg-0: var(--ui-bg-canvas);
+  --dy-c-bg-1: var(--ui-bg-panel);
+  --dy-c-bg-2: var(--ui-bg-surface);
+  --dy-c-bg-3: var(--ui-bg-elevated);
+  --dy-c-bg-4: var(--ui-bg-hover);
+  --dy-c-white: var(--ui-label);
   --dy-c-black: #000000;
-  --dy-c-text-2: #a4a6b5;
-  --dy-c-text-3: #8e92a5;
-  --dy-c-border-1: #303241;
-  --dy-c-border-2: #3c3f51;
-  --dy-c-brand: #fe2c55;
-  --dy-c-brand-hover: #ff4d6a;
-  --dy-c-brand-active: #ff3d64;
-  --dy-c-danger: #f5222d;
-  --dy-c-success: #4ade80;
-  --dy-c-warning: #ffb84d;
+  --dy-c-text-2: var(--ui-label-2);
+  --dy-c-text-3: var(--ui-label-3);
+  --dy-c-border-1: var(--ui-separator);
+  --dy-c-border-2: var(--ui-separator-strong);
+  --dy-c-brand: var(--ui-accent);
+  --dy-c-brand-hover: var(--ui-accent-hover);
+  --dy-c-brand-active: var(--ui-accent-press);
+  --dy-c-danger: var(--ui-red);
+  --dy-c-success: var(--ui-green);
+  --dy-c-warning: var(--ui-orange);
+  /* 运行态改蓝；紫只保留给候选 chip 等标记语义 */
+  --dy-c-purple: var(--ui-accent);
+  --dy-c-mint: var(--ui-green);
 
-  /* 白色叠加（8 档） */
-  --dy-w-04: rgba(255, 255, 255, 0.04);
-  --dy-w-08: rgba(255, 255, 255, 0.08);
-  --dy-w-12: rgba(255, 255, 255, 0.12);
-  --dy-w-20: rgba(255, 255, 255, 0.2);
-  --dy-w-35: rgba(255, 255, 255, 0.35);
-  --dy-w-55: rgba(255, 255, 255, 0.55);
-  --dy-w-72: rgba(255, 255, 255, 0.72);
-  --dy-w-90: rgba(255, 255, 255, 0.9);
+  /* 墨水叠加（9 档）：浅色=黑墨水 / 深色=白墨水，由 --ui-ink-* 随外观切换 */
+  --dy-w-04: var(--ui-ink-04);
+  --dy-w-08: var(--ui-ink-08);
+  --dy-w-12: var(--ui-ink-12);
+  --dy-w-16: var(--ui-ink-16);
+  --dy-w-20: var(--ui-ink-20);
+  --dy-w-35: var(--ui-ink-35);
+  --dy-w-55: var(--ui-ink-55);
+  --dy-w-72: var(--ui-ink-72);
+  --dy-w-90: var(--ui-ink-90);
 
-  /* 黑色叠加（4 档） */
+  /* 黑色叠加（4 档）：仅用于图片/视频上的压暗与角标，不随外观反转 */
   --dy-b-15: rgba(0, 0, 0, 0.15);
   --dy-b-30: rgba(0, 0, 0, 0.3);
   --dy-b-55: rgba(0, 0, 0, 0.55);
   --dy-b-80: rgba(0, 0, 0, 0.8);
 
-  /* 品牌叠加（3 档） */
-  --dy-brand-08: rgba(254, 44, 85, 0.08);
-  --dy-brand-16: rgba(254, 44, 85, 0.16);
-  --dy-brand-30: rgba(254, 44, 85, 0.3);
+  /* 强调/状态叠加（旧名保留） */
+  --dy-brand-16: var(--ui-accent-soft);
+  --dy-brand-30: rgba(0, 122, 255, 0.3);
+  /* 运行态脉冲：蓝（原紫色已下线） */
+  --dy-purple-30: rgba(0, 122, 255, 0.28);
+  --dy-danger-16: var(--ui-red-soft);
 
   /* 状态色（作者关注旗标/侧栏状态共用） */
-  --dy-c-mint: #35d6b0;
+  --dy-c-mint: var(--ui-green);
 
-  /* 字号（8 档） */
-  --dy-fs-10: 10px;
-  --dy-fs-11: 11px;
-  --dy-fs-12: 12px;
-  --dy-fs-13: 13px;
-  --dy-fs-14: 14px;
-  --dy-fs-16: 16px;
-  --dy-fs-18: 18px;
-  --dy-fs-24: 24px;
+  /* 字体：优先系统 SF Pro，Windows 回落 Segoe UI Variable / 雅黑 */
+  --ui-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --ui-font-mono: "SF Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 
-  /* 间距（8 档） */
+  /* 字号（6 档角色阶梯，2026-12-09 收敛；桌面按 macOS 文本样式：
+     正文 13pt、下限 10pt，1pt≈1px）。新增 UI 只准用这 6 个 token，
+     禁止再写 px 字号；18px 仅 .following-avatar-fallback 头像首字例外 */
+  --dy-fs-title: 17px;    /* Title 2：页面 / 弹窗标题 */
+  --dy-fs-section: 15px;  /* Title 3：分区 / 空态 / 设置侧栏标题 */
+  --dy-fs-body: 13px;     /* Body：正文 / 控件 / 列表 / 行 */
+  --dy-fs-meta: 12px;     /* Callout：元信息 / 单位 / 计数 */
+  --dy-fs-caption: 11px;  /* Subheadline：日期 / 角标 / 状态 */
+  --dy-fs-footnote: 10px; /* Footnote：脚注 / 最小辅助 */
+
+  /* 间距（7 档） */
   --dy-sp-2: 2px;
   --dy-sp-4: 4px;
   --dy-sp-6: 6px;
@@ -116,21 +227,80 @@ optgroup {
   --dy-sp-10: 10px;
   --dy-sp-12: 12px;
   --dy-sp-16: 16px;
-  --dy-sp-20: 20px;
 
-  /* 圆角（4 档） */
+  /* 圆角兼容别名（刻度见 --ui-r-*） */
   --dy-r-6: 6px;
-  --dy-r-9: 9px;
   --dy-r-12: 12px;
-  --dy-r-pill: 999px;
+  --dy-r-pill: 999px; /* 胶囊形状，非刻度 */
 
-  /* 动效（2 档） */
-  --dy-t-100: 0.1s cubic-bezier(0.4, 0, 0.2, 1);
-  --dy-t-250: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  /* 动效（1 档 + 面板入场曲线） */
+  --dy-t-100: 0.12s cubic-bezier(0.25, 0.1, 0.25, 1);
 
-  /* 阴影（2 档） */
-  --dy-sh-md: 0 4px 16px rgba(0, 0, 0, 0.5);
-  --dy-sh-lg: 0 8px 32px rgba(0, 0, 0, 0.6);
+  /* 阴影（4 档；浅色用极浅投影，深色在下方重定义） */
+  --dy-sh-1: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --dy-sh-2: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --dy-sh-3: 0 12px 32px rgba(0, 0, 0, 0.14);
+  --dy-sh-4: 0 24px 64px rgba(0, 0, 0, 0.24);
+  --dy-sh-md: var(--dy-sh-2);
+  --dy-sh-lg: var(--dy-sh-3);
+}
+
+/* ===== 深色外观 ===== */
+/* 由 theme-boot.js / theme.js 写到 <html data-theme="dark">；只翻转 L1，L2 别名自动跟随 */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ui-bg-canvas: #1c1c1e;
+  --ui-bg-surface: #2c2c2e;
+  --ui-bg-panel: #232325;
+  --ui-bg-toolbar: #232325;
+  --ui-bg-elevated: #2c2c2e;
+  --ui-bg-hover: rgba(120, 120, 128, 0.24);
+  --ui-overlay: rgba(0, 0, 0, 0.55);
+  --ui-toast-bg: rgba(44, 44, 46, 0.9);
+
+  --ui-label: #ffffff;
+  --ui-label-2: rgba(235, 235, 245, 0.72);
+  --ui-label-3: rgba(235, 235, 245, 0.52);
+
+  --ui-separator: rgba(84, 84, 88, 0.5);
+  --ui-separator-strong: rgba(84, 84, 88, 0.8);
+  --ui-fill-1: rgba(120, 120, 128, 0.16);
+  --ui-fill-2: rgba(120, 120, 128, 0.24);
+  --ui-fill-3: rgba(120, 120, 128, 0.32);
+
+  --ui-accent: #0a84ff;
+  --ui-accent-text: #409cff;
+  --ui-accent-hover: #3395ff;
+  --ui-accent-press: #1a8bff;
+  --ui-accent-soft: rgba(10, 132, 255, 0.22);
+  --ui-red: #ff453a;
+  --ui-red-text: #ff6961;
+  --ui-red-soft: rgba(255, 69, 58, 0.16);
+  --ui-green: #30d158;
+  --ui-green-text: #4cd964;
+  --ui-green-soft: rgba(48, 209, 88, 0.16);
+  --ui-orange: #ff9f0a;
+  --ui-purple-text: #d08bff;
+  --ui-purple-soft: rgba(191, 90, 242, 0.16);
+
+  --ui-ink-04: rgba(255, 255, 255, 0.04);
+  --ui-ink-08: rgba(255, 255, 255, 0.08);
+  --ui-ink-12: rgba(255, 255, 255, 0.12);
+  --ui-ink-16: rgba(255, 255, 255, 0.16);
+  --ui-ink-20: rgba(255, 255, 255, 0.2);
+  --ui-ink-35: rgba(255, 255, 255, 0.35);
+  --ui-ink-55: rgba(255, 255, 255, 0.55);
+  --ui-ink-72: rgba(255, 255, 255, 0.72);
+  --ui-ink-90: rgba(255, 255, 255, 0.9);
+
+  --dy-brand-30: rgba(10, 132, 255, 0.32);
+  --dy-purple-30: rgba(10, 132, 255, 0.3);
+
+  --dy-sh-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --dy-sh-2: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --dy-sh-3: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --dy-sh-4: 0 28px 72px rgba(0, 0, 0, 0.65);
 }
 
 /* L2 semantic：保留旧名，值只引用 L1（消费点零改动） */
@@ -149,27 +319,39 @@ optgroup {
   --dy-text-muted: var(--dy-c-text-3);
   --dy-border: var(--dy-c-border-1);
   --dy-border-light: var(--dy-c-border-2);
-  --dy-radius-sm: var(--dy-r-6);
-  --dy-radius: var(--dy-r-9);
-  --dy-radius-lg: var(--dy-r-12);
-  --right-sidebar-width: 48px;
+  --dy-radius-sm: var(--ui-r-sm);
+  --dy-radius: var(--ui-r-md);
+  --dy-radius-lg: var(--ui-r-lg);
+  /* 控制条几何（五区同一套）：48 = 上下 8px 内边距 + 32px 内容行；横向内边距 12px */
+  --dy-bar-h: var(--ui-bar-h);
+  --dy-bar-pad: var(--ui-bar-pad);
+  --dy-bar-pad-x: var(--ui-bar-pad-x);
+  /* 左侧导航轨固定收起态宽度：body 网格首列、批量条居中补偿都按此值 */
+  --rail-live-width: var(--ui-rail-w-collapsed);
+  /* 控制条内容行 = 48 − 8×2 = 32px；图标按钮与行同高同宽 */
+  --dy-bar-row: var(--ui-bar-row);
+  --dy-icon-btn-size: var(--ui-bar-row);
+  /* 控制条图标统一 20px（原 24px 视觉过重） */
+  --dy-icon-btn-glyph: var(--ui-icon);
   --dy-shadow: var(--dy-sh-md);
   --dy-shadow-lg: var(--dy-sh-lg);
-  --dy-card-size: 249px;
-  /* 信息条 = 8 顶 + 16 作者行 + 6 底（标题行已移除） */
-  --dy-card-info-height: 30px;
-  /* 作品卡信息条与作者卡共用的内容内边距：两侧 8、顶部 8、底部 6 */
+  --dy-card-size: 240px;
+  /* 侧栏独立卡宽兜底（config.SIDEBAR_CARD_SIZE 缺省 220，appearance.apply 写根变量；
+     Sidebar #applyCardMetrics 再按档位写网格节点内联值） */
+  --sb-card-size: 220px;
+  /* 侧栏作品卡间距兜底（config.SIDEBAR_CARD_GAP 缺省 8，设置「外观 → 侧边栏卡片 →
+     卡片间隙」可改；Sidebar #applyCardMetrics 写网格节点内联值，此处仅为脚本未落笔时兜底；
+     与主网格 --dy-card-gap 解耦，档位宽公式按同一常数计算） */
+  --sb-card-gap: 8px;
+  /* 信息条 = 8 顶 + 18 作者行 + 8 底（标题行已移除） */
+  --dy-card-info-height: 34px;
+  /* 作品卡信息条与作者卡共用的内容内边距：两侧 8、顶部 8、底部 8 */
   --dy-card-pad-x: var(--dy-sp-8);
   --dy-card-pad-top: var(--dy-sp-8);
-  --dy-card-pad-bottom: var(--dy-sp-6);
-  --dy-following-card-size: 212px;
-  --topbar-height: 44px;
-  --detail-bar-height: 48px;
+  --dy-card-pad-bottom: var(--dy-sp-8);
   --dy-danger: var(--dy-c-danger);
   --dy-transition: var(--dy-t-100);
   --dy-ease-out: cubic-bezier(0.4, 0, 0.2, 1);
-  --dy-font-size-sm: var(--dy-fs-13);
-  --dy-avatar-size: 28px;
   --dy-tab-mask-width: 24px;
   /* 按钮内文本到边缘的统一留白：文本按钮(.dy-btn)使用 */
   --dy-btn-pad-x: var(--dy-sp-12);
@@ -228,56 +410,87 @@ optgroup {
   to { transform: rotate(360deg); }
 }
 
-@keyframes toastIn {
-  from { opacity: 0; transform: translateY(-12px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes toastOut {
-  from { opacity: 1; transform: translateY(0); }
-  to   { opacity: 0; transform: translateY(-12px); }
-}
-
-
-/* ===== 顶栏（单行工具区：分组按钮组 → 搜索控件组 → 域特定控件组 → 批量；
-   批量入口在顶栏最右） =====
-   宽度不足时按 DOM 顺序折行（两行/三行），行内控件统一 34px 高；
-   底边线把顶栏与下方网格画布分开 */
+/* ===== 顶栏（单行工具区：域名标识 → 搜索控件组 → 域特定控件组；
+   分组按钮组已迁入网格视窗顶部 #groupBar（2026-12-04） =====
+   宽度不足时按 DOM 顺序折行（两行/三行），行内控件统一控制条内容行高（--dy-bar-row）；
+   底边线把顶栏与其下的左导航轨/网格画布分开。2026-12-08 起顶栏止于右侧作品栏坞左缘
+   （body 网格 1 / 3），右侧作品栏开合会改变顶栏可用宽 */
 #topBar {
   position: sticky;
   top: 0;
   left: 0;
   right: 0;
-  min-height: var(--topbar-height);
+  min-height: var(--dy-bar-h);
   background: #1a1b26;
-  /* 右侧内边距与 flex gap 取同值：行尾控件留白一致（控件自身无 margin）；
-     上下 5px + 行内控件 34px 恰好等于 --topbar-height（单行时不改变顶栏高度） */
-  padding: 5px 8px 5px 14px;
+  /* 五区统一内边距：上下 8px（8 + 32 + 8 = --dy-bar-h 48px）；左右 12px
+     （顶栏/组别栏/侧栏头/详情底栏同距）。顶栏自视口左缘起铺（左轨之上），
+     域名标识内容起点即左侧 12px，不再叠加左轨宽度 */
+  padding: var(--dy-bar-pad) var(--dy-bar-pad-x);
   gap: 6px 8px;
   flex-wrap: wrap;
+  /* 余量落在面包屑与控件簇之间（与「面包屑吸收余量」同视觉），
+     但先让控件簇按 grow 长到 max-width，再分配剩余空白 */
+  justify-content: space-between;
   z-index: 100;
-  border-bottom: 1px solid var(--dy-w-08);
+  /* 底边线画在盒内（inset 阴影不占布局）：48px 总高 = 8 + 32 + 8，与其余四区严格同高；
+     外边框会把顶栏顶成 49px */
+  box-shadow: inset 0 -1px 0 var(--dy-w-08);
 }
 
-/* 分组按钮组：basis auto（按标签内容取自然宽）参与折行判定——
-   只要分组标签与右侧控件簇并排放不下，控件簇就整体落到下一行，
-   分组独占一行、标签不被裁切；行内还有余量时 grow 吸收剩余空间。
-   下限取 Win10 Chromium 系浏览器窗口最小宽度 500px，行内不足时以
-   100% 兜底，避免溢出；上限 100% 防止超长标签条撑爆折行计算 */
+/* 顶栏首项是域名标识；窄窗时先收缩 */
+
+/* 域名标识：顶栏左侧只读域文本（`作品` / `点赞` / …，2026-12-08 起只留域名，
+   分隔符与组别名已移除——组别名由网格视窗顶部的分组标签承载）；
+   由 Groups.updateBreadcrumb() 在域切换时写入。
+   只占内容宽、不再吸收行内余量：余量交给 #topBar 的 space-between，
+   好让控件簇先长到自身上限、搜索框在窄窗里尽量少被压窄 */
+.domain-crumb {
+  display: flex;
+  align-items: center;
+  gap: var(--dy-sp-6);
+  flex: 0 1 auto;
+  min-width: 0;
+  height: var(--dy-bar-row);
+  font-size: var(--dy-fs-body);
+  white-space: nowrap;
+}
+
+.domain-crumb .crumb-domain {
+  color: var(--dy-text);
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+/* 网格视窗顶部组别条（#groupBar）：网格画布内的第一行，固定不随网格滚动；
+   管理分组图标钮 + 分组标签滚动条（管理分组在左、标签条在右）。回顾域无分组语义，整条隐藏。
+   与顶栏/侧栏头/详情底栏同高同距：48px、上下 8px、左右 12px */
+.group-bar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: var(--dy-bar-h);
+  padding: var(--dy-bar-pad) var(--dy-bar-pad-x);
+}
+
+body[data-domain="review"] .group-bar {
+  display: none;
+}
+
+/* 分组选择器：横向容纳「管理分组图标钮 + 标签滚动条」；图标钮在左侧、滚动区之外，
+   横向滚动与两侧渐隐遮罩碰不到它。占满组别条剩余宽度，标签放不下时条内横滚 */
 .group-selector {
+  display: flex;
+  align-items: center;
+  gap: var(--dy-sp-6);
   flex: 1 1 auto;
-  min-width: min(500px, 100%);
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   position: relative;
 }
 
-/* 回顾域顶栏不出现分组按钮组：整条隐藏（右栏「分组」入口另行置灰） */
-body[data-domain="review"] .group-selector {
-  display: none;
-}
-
-/* 回顾来源/数量配置：回顾域占据左侧（分组按钮组原位置），变更即持久化 */
+/* 回顾来源/数量配置：回顾域位于域/组别面包屑之后，变更即持久化 */
 #sbReviewFilters {
   display: none;
   align-items: center;
@@ -305,19 +518,16 @@ body[data-domain="review"] #sbReviewFilters {
 #sbReviewFilters .review-count-field {
   flex: 0 0 84px;
   width: 84px;
-  height: 34px;
+  height: var(--dy-bar-row);
 }
 
-/* 回顾域随机入口：与同行控件统一 34px 高 */
+/* 回顾域随机入口：与同行控件同为控制条内容行高 */
 #sbReviewFilters .review-random-btn {
-  height: 34px;
-  font-size: var(--dy-font-size-sm);
+  height: var(--dy-bar-row);
+  font-size: var(--dy-fs-body);
 }
 
 /* 数量输入只保留键入/步进语义，隐藏原生上下箭头（与设置面板内的运行参数一致） */
-#sbReviewFilters input[type="number"] {
-  -moz-appearance: textfield;
-}
 #sbReviewFilters input[type="number"]::-webkit-inner-spin-button,
 #sbReviewFilters input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;
@@ -326,12 +536,23 @@ body[data-domain="review"] #sbReviewFilters {
 
 .group-tabs {
   display: flex;
+  /* 按标签内容取自然宽（放不下才收缩横向滚动）：管理分组图标钮在左，标签条紧贴按钮右缘。
+     不得改成 flex-grow——分组少时标签条会铺满整行、右侧不留空 */
+  flex: 0 1 auto;
+  min-width: 0;
   gap: var(--dy-sp-2);
   overflow-x: auto;
-  padding: 2px 0;
+  /* 容器轨道（E3 全 ghost）：整条分组栏包进一段 w-04 底轨道，所有组按钮读作
+     同一容器内的分段控件——固定分组（全部/未分组）是轨道上的纯文本「范围标签」，
+     用户分组不带实体底，激活滑块是容器内唯一填充；与左侧「管理分组」图标钮
+     （容器外动作按钮）拉开「容器内筛选 vs 容器外动作」的层级。
+     padding 3px 与 .group-slider 的 top/bottom 内缩保持同步 */
+  padding: 3px;
+  border-radius: var(--dy-radius);
+  background: var(--dy-w-04);
   /* 滚动条不得占用布局高度：全局 * 的 scrollbar-color 会让新 Chromium 忽略下方
      ::-webkit-scrollbar{display:none}，横滚条回退为占位经典滚动条——条内横向滚动区
-     被压矮 ~15px，分组按钮居中基准上移、与顶栏右侧按钮不再对齐。scrollbar-width:none
+     被压矮 ~15px，分组按钮居中基准上移、与组别条左侧管理按钮不再对齐。scrollbar-width:none
      跨新旧 Chromium 恒生效，滚动本身仍可（滚轮/触控板），溢出提示由 tab-overflow 遮罩承担 */
   scrollbar-width: none;
   /* 滑块定位基准：offsetLeft/offsetWidth 相对条内测量 */
@@ -342,13 +563,23 @@ body[data-domain="review"] #sbReviewFilters {
   display: none;
 }
 
+/* 内层轨道透明化（display:contents 不生成盒）：tab 集合的重建清空只动轨道，
+   激活滑块作为静态兄弟节点驻留 .group-tabs 内、跨重建存活；
+   tab 的 flex 布局/gap/滚动测量/offsetLeft 基准与轨道化之前完全一致 */
+.group-tabs-track {
+  display: contents;
+}
+
 /* 分组切换滑块（对齐 .ds-slider 动效参数）：高亮职责整体移交滑块，
    .group-tab.active 自身背景必须保持透明，否则过渡期间双重高亮。
+   容器化后滑块是轨道内唯一填充。内缩 3px = .group-tabs 容器 padding；
+   水平保持 left:0——offsetLeft 本身已含容器 padding-left（按 CSSOM 语义从
+   offsetParent 边缘内侧起算），translateX(offsetLeft) 天然对齐，勿再加 left 偏移。
    滑块在滚动条内部，随内容滚动/遮罩渐隐天然一致 */
 .group-slider {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
+  top: 3px;
+  bottom: 3px;
   left: 0;
   width: 0;
   border-radius: var(--dy-radius);
@@ -382,14 +613,19 @@ body[data-domain="review"] #sbReviewFilters {
   align-items: center;
   justify-content: center;
   padding: 6px 12px;
-  font-size: var(--dy-font-size-sm);
+  font-size: var(--dy-fs-body);
+  /* 16px 行盒：6 + 16 + 6 = 28，外层滚动条 padding 3×2 = 34 = 控制条内容行；
+     默认 normal 行高会多出 1px，把组别栏顶成 45px */
+  line-height: 16px;
   border-radius: var(--dy-radius);
   cursor: pointer;
   white-space: nowrap;
   color: var(--dy-text-secondary);
   transition: color var(--dy-transition), background var(--dy-transition);
   border: none;
-  background: var(--dy-w-04);
+  /* E3 全 ghost：tab 自身不带底色，容器轨道（.group-tabs 的 w-04）与激活滑块
+     是仅有的填充；悬停反馈为 w-08 薄底（固定/用户分组同款） */
+  background: transparent;
   font-weight: 500;
   position: relative;
   z-index: 1;
@@ -410,7 +646,7 @@ body[data-domain="review"] #sbReviewFilters {
 .group-tab-count {
   margin-left: 5px;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-11);
+  font-size: var(--dy-fs-meta);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   transition: var(--dy-t-color);
@@ -424,20 +660,53 @@ body[data-domain="review"] #sbReviewFilters {
   color: var(--dy-w-55);
 }
 
+/* 固定分组（全部/未分组）：E3 全 ghost 轨道内的「范围标签」——纯文本弱化，
+   与用户分组（正常字色）及右侧「管理分组」图标钮拉开层级；
+   类由 groups.js #renderTabs 按 g.fixed 打点（group-tab-fixed），模板不带 */
+.group-tab.group-tab-fixed {
+  color: var(--dy-text-muted);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.group-tab.group-tab-fixed:hover {
+  color: var(--dy-text-secondary);
+}
+
+/* 激活的固定分组：滑块已覆盖，字色/计数回到激活档（弱化样式只作用于非激活态）；
+   置于 :hover 规则之后，悬停激活 tab 不回退次级字色 */
+.group-tab.group-tab-fixed.active {
+  color: var(--dy-c-white);
+}
+
+.group-tab.group-tab-fixed .group-tab-count {
+  color: var(--dy-w-35);
+}
+
+.group-tab.group-tab-fixed.active .group-tab-count {
+  color: var(--dy-w-55);
+}
+
 /* 控件簇：搜索 + 域筛选作为一个整体参与顶栏折行。
-   窄窗放不下时整簇落到下一行（第一行只剩分组按钮组），不会出现
+   窄窗放不下时整簇落到下一行（首行只剩域/组别面包屑），不会出现
    「搜索占第一行、筛选被挤到第二行」的割裂布局；簇内过窄时再允许
-   搜索与尾部簇二次换行 */
+   搜索与尾部簇二次换行。面包屑 flex:1 吸收行内余量，把控件簇推到顶栏右端；
+   控件簇换行时面包屑独占首行、控件簇从次行左端起排。
+   折行基准取单行最小宽 352px（搜索下限 120 + 间距 8 + 尾部 224），不用 auto：
+   flex 先按基准判行、再允许收缩，auto 按 max-content（搜索上限 240 + 尾部）
+   判行，搜索框还没机会从 240 压向 120 就整簇提前折行；352px 把顶栏单行下限
+   从窗口 ~630px 压到 ~510px，max-width:max-content 保证宽屏仍收到 240 上限 */
 .topbar-controls {
   display: flex;
   align-items: center;
   gap: var(--dy-sp-8);
-  flex: 0 1 auto;
+  flex: 1 1 352px;
   min-width: 0;
+  max-width: max-content;
   flex-wrap: wrap;
 }
 
-/* 右侧尾部簇：域筛选作为一个整体参与折行 */
+/* 右侧尾部簇：域筛选作为整体参与折行；批量开关 `#btnBatch` 恒居簇末（全域可用） */
 .topbar-tail {
   display: flex;
   align-items: center;
@@ -445,41 +714,25 @@ body[data-domain="review"] #sbReviewFilters {
   flex: 0 0 auto;
 }
 
-/* 顶栏同行控件统一高度：类型/排序下拉、搜索输入框 */
+/* 顶栏纯图标入口（批量开关 / 管理分组）：外观完全由「控制条纯图标按钮」统一规则提供
+   （34×34、透明常驻、w-08 悬浮、w-16 选中），此处不再保留实心胶囊皮相。
+   下拉触发器 `.sb-scope` 仍是低一档的 w-08 填充 + 500 字重、无描边，读作选择器，
+   与按键天然分档；批量激活态由 body.batch-mode #btnBatch 品牌色高亮（见批量模式规则区） */
+
+/* 顶栏同行控件统一高度：类型/排序下拉、搜索输入框（与控制条内容行同高） */
 #topBar .sb-scope,
 #topBar .sb-field {
-  height: 34px;
+  height: var(--dy-bar-row);
 }
 
-/* 批量入口：顶栏最右，与同行控件统一 34px 高 */
-.topbar-batch {
-  height: 34px;
-  flex-shrink: 0;
-  padding: 0 12px;
-  border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius);
-  background: var(--dy-w-04);
-  color: var(--dy-text);
-  font-size: var(--dy-fs-12);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: var(--dy-t-ctl);
-}
-
-.topbar-batch:hover {
-  background: var(--dy-w-08);
-  color: var(--dy-text);
-}
-
-/* 批量底部工具条：操作对象是内容，操作条贴着主内容区底缘；批量入口在顶栏最右。
-   left:50% + transform 扣除右侧导航轨 / --sidebar-live-width / 6px 分割条，
+/* 批量底部工具条：操作对象是内容，操作条贴着主内容区底缘；批量入口在顶栏尾部。
+   left:50% + transform 计入左侧导航轨实时宽 / --sidebar-live-width / 6px 分割条，
    侧边作品栏开合后自动落在主网格中心；width:max-content 防窄窗 shrink-to-fit 折行 */
 .batch-bar {
   display: none;
   position: fixed;
   bottom: 22px;
-  /* 以视口中心为布局基准，再用 transform 扣除右侧导航轨/侧栏宽度：
+  /* 以视口中心为布局基准，再用 transform 修正左侧导航轨/侧栏宽度：
      布局可用宽度是整条视口，窄窗下不会因 left 偏移而被压缩提前换行 */
   left: 50%;
   z-index: 90;
@@ -488,13 +741,22 @@ body[data-domain="review"] #sbReviewFilters {
   flex-wrap: wrap;
   gap: var(--dy-sp-4);
   width: max-content;
-  max-width: calc(100vw - var(--right-sidebar-width, 48px) - var(--sidebar-live-width, 0px) - 24px);
-  padding: 7px;
-  transform: translateX(calc(-50% - (var(--right-sidebar-width, 48px) + var(--sidebar-live-width, 0px) + 6px) / 2));
-  border: 1px solid var(--dy-w-12);
-  border-radius: var(--dy-radius-lg);
+  max-width: calc(100vw - var(--rail-live-width, 48px) - var(--sidebar-live-width, 0px) - 24px);
+  /* 单行高度与顶栏一致：min-height 取 --dy-bar-h（48px）；最终层 padding:8px；
+    不写死 height，窄窗换行时自然增高 */
+  min-height: var(--dy-bar-h);
+  padding: 5px 10px;
+  /* 主网格中心 = 视口中心 +（导航轨宽 − 侧栏宽 − 分割条）/ 2：导航轨在左把网格右推、
+     侧栏在右把网格左收，两个方向相反的扣减在这里合并成一次平移。
+     收起态整坞不占位、6px 分割条不存在，公式按 -6 计算会左偏 3px（视觉不可辨，不为它加分支） */
+  transform: translateX(calc(-50% + (var(--rail-live-width, 48px) - var(--sidebar-live-width, 0px) - 6px) / 2));
+  border: 0;
+  border-radius: var(--dy-r-12);
   background: rgba(29, 30, 43, 0.96);
-  box-shadow: 0 18px 46px var(--dy-b-55), inset 0 1px 0 var(--dy-w-08);
+  box-shadow:
+    0 18px 46px var(--dy-b-55),
+    inset 0 0 0 1px var(--dy-w-12),
+    inset 0 1px 0 var(--dy-w-08);
 }
 
 body.batch-mode .batch-bar {
@@ -509,45 +771,49 @@ body.batch-mode #mainGrid {
 .batch-bar-count {
   display: flex;
   align-items: baseline;
-  gap: var(--dy-sp-4);
-  padding: 0 10px 0 8px;
+  /* 简化显示为「0/43352」：不再带「已选/项」，数字与分母紧贴、无间隔；
+     左缘直接对齐工具条自身的 10px 内边距 */
+  gap: 0;
+  padding: 0;
+  /* 2026-12-09 移除批量条竖分割线：计数与按钮组之间只留这点额外空档，
+     分组感全靠间距拉开（不再画 1px 竖线） */
+  margin-right: 4px;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-body);
   white-space: nowrap;
 }
 
 .batch-bar-count b {
   color: var(--dy-c-brand-hover);
-  font-size: var(--dy-fs-16);
+  font-size: var(--dy-fs-body);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
-/* 分母：与 #batchCount 同源（当前视图长度），弱化为 muted 小字，读作「已选 3 / 128 项」 */
+/* 分母：与 #batchCount 同源（当前视图长度），弱化为 muted 小字，可见读作「3/128」；
+   完整「已选 N / M 项」语义保留在 .batch-bar-count 的 aria-label */
 .batch-bar-total {
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-11);
+  font-size: var(--dy-fs-body);
   font-variant-numeric: tabular-nums;
 }
 
-.batch-bar-sep {
-  width: 1px;
-  height: 24px;
-  margin: 0 4px;
-  background: var(--dy-w-08);
-}
-
+/* 批量条动作按钮：纯图标（文本已移除，完整语义挂 aria-label），
+   34×34 与顶栏 .bar-icon-btn 同档；「完成」是唯一保留文本的动作按钮 */
 .batch-bar-btn {
   display: inline-flex;
   align-items: center;
-  gap: var(--dy-sp-6);
-  height: 32px;
-  padding: 0 10px;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 0;
+  width: var(--dy-bar-row);
+  height: var(--dy-bar-row);
+  padding: 0;
   border: 0;
   border-radius: var(--dy-radius);
   background: transparent;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-body);
   white-space: nowrap;
   cursor: pointer;
   transition: var(--dy-t-bg-color);
@@ -571,9 +837,14 @@ body.batch-mode #mainGrid {
 .batch-bar-btn svg {
   display: block;
   flex-shrink: 0;
+  /* 与顶栏纯图标按钮同尺寸：24×24（属性也写 24，CSS 兜底防旧模板） */
+  width: var(--dy-icon-btn-glyph);
+  height: var(--dy-icon-btn-glyph);
 }
 
 .batch-bar-danger {
+  /* 危险动作与前面的常规动作靠额外空档隔开（分割线已移除） */
+  margin-left: 4px;
   color: var(--dy-c-brand-hover);
 }
 
@@ -582,7 +853,10 @@ body.batch-mode #mainGrid {
 }
 
 .batch-bar-done {
-  height: 32px;
+  /* 「完成」是动作组收尾，同样只靠空档与左侧图标组分开 */
+  margin-left: 4px;
+  width: auto;
+  height: var(--dy-bar-row);
   padding: 0 13px;
   border-radius: var(--dy-radius);
   background: var(--dy-c-brand-active);
@@ -596,7 +870,7 @@ body.batch-mode #mainGrid {
   color: var(--dy-c-white);
 }
 
-/* 批量模式激活时顶栏「批量」入口高亮 */
+/* 批量模式激活时顶栏「批量」开关高亮：品牌红字 + brand-16 填充（无描边，与常态同一皮相） */
 body.batch-mode #btnBatch {
   color: var(--dy-primary);
   background: var(--dy-brand-16);
@@ -609,7 +883,8 @@ body.batch-mode #btnBatch {
   overflow: hidden;
 }
 
-/* 主内容列：内容行。顶栏（分组 + 搜索 + 域控件）在 body 网格第一行，不挤占最右侧导航轨 */
+/* 主内容列：内容行。顶栏（域名标识 + 搜索 + 域控件）占 body 网格第一行第 1–2 列，
+   本列位于第二行第 2 列（第 1 列是顶栏下缘开始的导航轨，第 3 列是右侧作品栏坞） */
 #mainCol {
   display: flex;
   flex-direction: column;
@@ -617,8 +892,9 @@ body.batch-mode #btnBatch {
   min-width: 0;
 }
 
-/* 内容行：网格（flex:1、自身滚动）+ 分割条 + 侧边作品栏左右并排。
-   min-height:0 让内容行在纵向 flex 列内获得确定高度，网格的 overflow-y 才能生效 */
+/* 内容行：网格区（网格 + 详情层）。侧栏已移出本行、升到 body 第三列（2026-12-08），
+   这里只剩网格区；min-height:0 让内容行在纵向 flex 列内获得确定高度，
+   网格的 overflow-y 才能生效 */
 .content-row {
   display: flex;
   flex: 1;
@@ -626,28 +902,61 @@ body.batch-mode #btnBatch {
   min-width: 0;
 }
 
-/* ===== 最右侧导航轨（上：域切换；中：工具；下：状态/维护与容量）。
-    48px 图标+文字轨把高频域切换与低频工具入口分成两组，宽度固定、无折叠 */
-.right-sidebar {
-  width: var(--right-sidebar-width);
-  flex-shrink: 0;
-  overflow: hidden;
-  /* 与顶栏/搜索栏同为「框架」底色；1px 内描边画出与主内容区的交界线
-     （inset 阴影不占布局，48px 宽度与内部控件定位不受影响） */
-  background: #1a1b26;
-  box-shadow: inset 1px 0 0 var(--dy-w-08);
-}
-
-/* 内层固定宽度容器 */
-.right-sidebar-inner {
-  width: var(--right-sidebar-width);
-  height: 100%;
+/* 网格区（定位上下文）：组别条 + 网格纵向排列；网格与详情层同层级驻留。
+   详情层 absolute 覆盖本区；本区所在网格列宽随右侧作品栏坞开合伸缩，详情层与网格
+   一起被瓜分——详情与侧栏的布局关系即网格列与侧栏列的网格关系，零补偿定位。
+   组别条与网格统一纯底色，不再绘制径向环境光，分组标签附近不会出现局部高光 */
+.grid-zone {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--dy-sp-4);
-  padding: 6px 4px;
+  background: #0e0f17;
+}
+
+/* ===== 最左侧导航轨（上：域切换；下：任务 / 设置）。
+   宽度与顶栏/组别栏/侧栏头/详情底栏同值（--dy-bar-h）；按钮只留图标
+   （无可见文案），语义只挂 aria-label（项目内不提供 tooltip）。
+   2026-12-08 起顶栏通栏、导航轨只占 body 网格第二行：上缘贴顶栏底边线，
+   下缘到页面底部（不再与顶栏同顶线对齐）；同日原「工具」分组（校准 / 同步 / 工具弹窗）
+   迁入顶栏右端 .tool-menu，轨道只剩域切换与底部分组 */
+.nav-rail {
+  width: var(--rail-live-width);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* 基础规则四边内边距取 --dy-bar-pad；最终层为 48px 宽、padding:8px、
+     按钮行 32px（48 = 8 + 32 + 8，按钮水平居中，与顶栏上下留白同值） */
+  padding: var(--dy-bar-pad);
+  /* 与顶栏/搜索栏同为「框架」底色；1px 内描边画出与主内容区的交界线
+     （inset 阴影不占布局，宽度与内部控件定位不受影响）。
+     位于左侧 → 交界线在右缘：inset 阴影取负 X 偏移 */
+  background: #1a1b26;
+  box-shadow: inset -1px 0 0 var(--dy-w-08);
+}
+
+/* 内层容器：铺满轨道剩余高度（内容宽 32px），按钮满宽成 32px 方形，图标保持居中、横轴中心不变 */
+.nav-rail-inner {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* 按钮间留 6px：32px 方形按钮不再连成一片；域切换组内同值（.domain-switch） */
+  gap: var(--dy-sp-6);
+  padding: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  /* 滚动条不得占用布局宽度：内容盒仅 32px，经典滚动条会把 22px 图标挤出右缘并被横向裁切；
+     scrollbar-width:none 跨新旧 Chromium 生效，滚轮/触控板滚动保留 */
+  scrollbar-width: none;
+}
+
+.nav-rail-inner::-webkit-scrollbar {
+  display: none;
 }
 
 .rail-icon {
@@ -655,14 +964,14 @@ body.batch-mode #btnBatch {
   flex-shrink: 0;
 }
 
-/* 域切换：透明容器 + 原本的中性灰滑块，按钮纵向排布图标与 10px 标签 */
+/* 域切换：透明容器 + 原本的中性灰滑块，按钮为 32px 方形图标位（纯图标、无文案） */
 .domain-switch {
   display: flex;
   flex-direction: column;
   background: transparent;
   border-radius: 0;
   padding: 0;
-  gap: var(--dy-sp-2);
+  gap: var(--dy-sp-6);
   flex-shrink: 0;
   position: relative;
 }
@@ -680,118 +989,64 @@ body.batch-mode #btnBatch {
   z-index: 0;
 }
 
+/* 域切换按钮：几何与常态/悬浮/按下态由「控制条纯图标按钮」统一规则提供；
+   此处只保留激活滑块上方的定位与「按钮自身不铺底」的选中例外 */
 .ds-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: 44px;
-  flex-direction: column;
-  gap: var(--dy-sp-4);
-  padding: 6px 1px;
-  font-size: var(--dy-fs-10);
-  font-weight: 500;
-  line-height: 1.1;
-  border-radius: var(--dy-radius);
-  border: none;
-  cursor: pointer;
-  background: transparent;
-  color: var(--dy-text-muted);
-  transition: color 0.15s;
   position: relative;
   z-index: 1;
-  white-space: nowrap;
-}
-
-.ds-btn:hover {
-  color: var(--dy-text);
-}
-
-.ds-btn.active {
-  color: var(--dy-c-white);
-}
-
-/* 工具菜单：与域切换同宽，图标+标签纵向排布 */
-.right-sidebar-menu {
-  gap: var(--dy-sp-2);
 }
 
 .menu-spacer {
   flex: 1;
 }
 
-.menu-item {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: 44px;
-  flex-direction: column;
-  gap: var(--dy-sp-4);
-  padding: 6px 1px;
-  border: none;
-  background: transparent;
-  color: var(--dy-text-muted);
-  cursor: pointer;
-  font-size: var(--dy-fs-10);
-  font-weight: 500;
-  line-height: 1.1;
-  border-radius: var(--dy-radius);
-  white-space: nowrap;
+/* 导航轨工具入口：几何与交互由统一纯图标按钮规则提供 */
+
+/* 导航轨底部分组顶部「任务」入口；右上角角标 = 未收尾任务数 */
+.task-rail-entry {
+  position: relative;
+}
+.rail-badge {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--dy-r-pill);
+  background: var(--dy-primary);
+  color: var(--dy-c-white);
+  font-size: var(--dy-fs-caption);
+  font-weight: 600;
+  line-height: 14px;
   text-align: center;
-  transition: var(--dy-t-bg-color);
-}
-
-.menu-item:hover {
-  color: var(--dy-text);
-  background: var(--dy-w-08);
-}
-
-/* 导航轨入口禁用（如任务运行中的「设置」）：保持布局、弱化并阻断悬停反馈 */
-.menu-item:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-  color: var(--dy-text-muted);
-  background: transparent;
-}
-
-/* 容量使用：功能区最后一行（两行式——数值在上、单位在下，适配窄栏） */
-.menu-storage {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 8px 2px 4px;
-  font-size: var(--dy-fs-10);
-  line-height: 1.3;
-  color: var(--dy-text-muted);
-  user-select: none;
+  box-shadow: 0 1px 3px var(--dy-b-30);
+  pointer-events: none;
 }
 
 #mainGrid {
   flex: 1;
   min-width: 0;
+  /* 纵向 flex 子项必须允许收缩到内容高度以下，overflow-y 才能接管滚动 */
+  min-height: 0;
   overflow-y: auto;
   /* 滚动条槽位常驻：自适应卡宽按容器宽精确填满，滚动条出现/消失会反向改容器宽、
      与布局互锁成振荡（半屏卡片闪烁 + ResizeObserver loop 报错的根因）；槽位恒定
      后容器宽与滚动条解耦 */
   scrollbar-gutter: stable;
   padding: 14px 14px 22px;
-  /* 极轻的暖色环境光只在容器上绘制一次，不增加逐卡合成成本。
-     画布底色比 --dy-bg 再压暗一档：顶栏/搜索栏/导航轨归为同一「框架」明度层，
-     无分隔线时仍靠底色差与画布清晰分层（2026-11-08） */
-  background:
-    radial-gradient(920px 420px at 12% -8%, var(--dy-brand-08), transparent 68%),
-    radial-gradient(700px 340px at 94% -12%, rgba(104, 120, 255, 0.04), transparent 70%),
-    #0e0f17;
+  /* 画布底色由 .grid-zone 统一绘制，本层保持透明，不叠加任何径向渐变 */
 }
 
 /* 列/轨宽由 VirtualGrid #applyLayout 以 inline style 落笔（自适应卡宽：拉伸填满容器、
-   零空白）；此 auto-fill 规则仅作 JS 未落笔（空态/初始化间隙）时的兜底 */
+   零空白）；此 auto-fill 规则仅作 JS 未落笔（空态/初始化间隙）时的兜底。
+   间距由外观设置「网格卡片 → 卡片间隙」决定（--dy-card-gap = config.CARD_GAP，
+   兜底 14px），不得写成固定像素——列宽按同一 gap 求解，CSS 与数学一旦不一致，
+   轨宽会逐列溢出（侧边作品栏另有 --sb-card-gap，互不联动） */
 .main-container {
   display: grid;
   grid-template-columns: repeat(auto-fill, var(--dy-card-size));
-  gap: var(--dy-sp-12);
+  gap: var(--dy-card-gap, 8px);
   justify-content: center;
 }
 
@@ -812,11 +1067,11 @@ body[data-domain="review"][data-review-kind="authors"] .main-container {
   min-width: 0;
   display: grid;
   /* 卡宽自适应已由 VirtualGrid #applyLayout 以 inline style 统一落笔（拉伸填满、
-     零空白，理想卡宽经 --dy-following-card-size 读取）；此 auto-fill 规则仅作兜底：
+     零空白，理想卡宽与作品卡同一份 --dy-card-size）；此 auto-fill 规则仅作兜底：
      窄容器自动减列、永不横向溢出 */
-  grid-template-columns: repeat(auto-fill, var(--dy-following-card-size));
+  grid-template-columns: repeat(auto-fill, var(--dy-card-size));
   justify-content: center;
-  gap: var(--dy-sp-12);
+  gap: var(--dy-card-gap, 8px);
   padding: 0;
 }
 
@@ -833,7 +1088,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 }
 
 /* 侧边作品栏跨各域共用：关注/候选域由作者卡打开，作品/点赞/收藏/回顾域点击
-   作品的作者名打开（Ctrl/Cmd+点击作者名则在新标签打开作者主页；
+   作品卡底栏（信息条）打开（整条底栏为命中区，昵称是纯文本；
    内容恒为该作者的远端作品列表） */
 
 /* ===== 作品卡片 ===== */
@@ -900,8 +1155,10 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 }
 
 /* 侧边作品栏的源卡点亮（与 .following-card.sidebar-active 同义）：作品型三域经
-   作者名打开侧栏后，标注当前侧栏对应的是哪张作品卡的作者 */
-.work-card.sidebar-active {
+   作品卡底栏打开侧栏后，用整圈品牌红描边标注当前侧栏对应的是哪张作品卡的作者。
+   2026-12-02：底栏提亮方案整体撤除，回归最初的描边变色 */
+.work-card.sidebar-active,
+.work-card.sidebar-active:hover {
   border-color: var(--dy-primary);
 }
 
@@ -921,10 +1178,12 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
   opacity: 0;
 }
 
+/* 图集类型角标：恒居左上（作品卡与侧栏作品卡共用本规则）。
+   右上留给批量模式勾选框——角标不再随模式搬家，进/出批量少一条位移规则 */
 .work-type-badge {
   position: absolute;
   top: 8px;
-  right: 8px;
+  left: 8px;
   z-index: 2;
   padding: 4px;
   border-radius: var(--dy-radius-sm);
@@ -941,36 +1200,41 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 
 /* 显隐由 body.batch-mode 纯 CSS 驱动（见批量模式规则区），禁止逐元素写 inline display——
    万级域滚动后勾选框可达数千，逐个 style 写入会让进/出批量模式秒级卡顿。
-   作品/作者两域同构：尺寸/字号差异经自定义属性区分（作品 28=头像径/fs14，作者 22/fs12） */
+   作品卡与作者卡共用同一套勾选框：右上角 16px 白色圆角方框（1.5px 描边、透明底），
+   16/220 ≈ 抖音官方 18/256 的 7% 比例；两域只差定位锚点（.work-media / .following-card），
+   样式不再分叉 */
 .work-checkbox,
 .following-checkbox {
   display: none;
   position: absolute;
-  top: 8px;
-  left: 8px;
+  /* 距边 10px ≈ 官方 12/256 的比例；右上角常驻勾选框，图集角标恒在左上（见 .work-type-badge） */
+  top: 10px;
+  right: 10px;
+  left: auto;
   z-index: 5;
-  width: var(--cb-size, var(--dy-avatar-size));
-  height: var(--cb-size, var(--dy-avatar-size));
-  border-radius: 50%;
-  border: 2px solid var(--dy-w-55);
-  background: var(--dy-b-55);
+  width: 16px;
+  height: 16px;
   align-items: center;
   justify-content: center;
+  border: 1.5px solid var(--dy-c-white);
+  border-radius: var(--dy-radius-sm);
+  background: transparent;
   cursor: pointer;
   transition: var(--dy-t-ctl);
   color: transparent;
-  font-size: var(--cb-fs, var(--dy-fs-14));
 }
 
-.following-checkbox {
-  --cb-size: 22px;
-  --cb-fs: var(--dy-fs-12);
+/* 勾选图标随框缩到 10px：12px 在 16px 框（内径 13px）里会顶满描边 */
+.work-checkbox svg,
+.following-checkbox svg {
+  width: 10px;
+  height: 10px;
 }
 
+/* 悬浮只提亮一层白膜，保持官方空心框的极简观感 */
 .work-checkbox:hover,
 .following-checkbox:hover {
-  border-color: var(--dy-c-white);
-  background: var(--dy-brand-30);
+  background: var(--dy-w-12);
 }
 
 .work-checkbox.checked,
@@ -1046,15 +1310,15 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 }
 
 .video-time {
-  font-size: var(--dy-fs-11);
+  font-size: var(--dy-fs-caption);
   color: var(--dy-c-white);
   text-shadow: 0 1px 3px var(--dy-b-55);
 }
 
 /* 卡片预览的播放/静音按钮直接复用详情模式底栏按钮样式：HTML 上加 .detail-bar-btn
-   .icon-btn .flex-center，外观完全由这两者提供（32px 高、圆角矩形、悬浮 rgba(255,255,255,0.1)
-   + scale(1.1)），与详情底栏按钮一致。.video-play-btn / .video-mute-btn 仅作 JS 选取钩子，
-   不再单独定义外观，避免与底栏按钮样式分叉 */
+   .bar-icon-btn .icon-btn .flex-center，外观完全由统一纯图标按钮规则提供（34×34、圆角矩形、
+   悬浮 w-08 底且不缩放），与详情底栏按钮一致。.video-play-btn / .video-mute-btn 仅作
+   JS 选取钩子，不再单独定义外观，避免与底栏按钮样式分叉 */
 
 .video-progress {
   width: 100%;
@@ -1086,20 +1350,23 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
   box-shadow: inset 0 1px 0 var(--dy-w-04);
   padding: var(--dy-card-pad-top) var(--dy-card-pad-x) var(--dy-card-pad-bottom);
   transition: background 0.15s ease;
+  /* 底栏整体是「打开作者作品栏」的命中区（WorksGrid.handleClick），可点光标只在
+     有作者主页标识的卡上出现；骨架/无主页标识的卡保持 default */
+  cursor: default;
 }
 
+.work-card.work-has-author .work-info {
+  cursor: pointer;
+}
+
+/* 作者名只作底栏内纯文本：整条底栏才是打开侧栏的命中区，昵称不是链接、无独立交互
+   （无 hover 变色、无外链右键菜单），光标随底栏 */
 .work-author {
   color: var(--dy-w-90);
-  font-size: var(--dy-fs-13);
+  font-size: var(--dy-fs-body);
   font-weight: 600;
   line-height: 16px;
-  text-decoration: none;
-  cursor: pointer;
-  transition: var(--dy-t-color);
-}
-
-.work-author:hover {
-  color: var(--dy-primary);
+  cursor: inherit;
 }
 
 /* 作者行右侧发布日期（createTime → utils.formatPublishDate）：行高维持 16px（.work-info 30px
@@ -1117,7 +1384,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 .work-create-time {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: var(--dy-fs-11);
+  font-size: var(--dy-fs-caption);
   line-height: 16px;
   color: var(--dy-text-muted);
   font-variant-numeric: tabular-nums;
@@ -1130,7 +1397,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
   flex-shrink: 0;
   margin-left: 6px;
   padding: 0 4px;
-  font-size: var(--dy-fs-10);
+  font-size: var(--dy-fs-footnote);
   line-height: 14px;
   border-radius: var(--dy-radius-sm);
   pointer-events: none;
@@ -1166,6 +1433,20 @@ body.batch-mode .following-checkbox {
   display: flex;
 }
 
+/* Shift 连选锚点卡：品牌色描边常显，标示区间起点（Shift 区间始终从锚点现算，
+   锚点不随 Shift 落点移动）；outline 不占布局，避免描边引起卡片尺寸抖动 */
+body.batch-mode .work-card.range-anchor,
+body.batch-mode .following-card.range-anchor {
+  outline: 2px solid var(--dy-primary);
+  outline-offset: -2px;
+}
+
+/* 作者卡勾选框与作品卡同款、同在右上：身份行昵称预留出框宽，长昵称的省略号
+   不会钻到白描边底下（只在批量模式让位，常态不提前截断） */
+body.batch-mode .following-card .following-nickname {
+  padding-right: 22px;
+}
+
 /* 批量模式选中命中区光标：作品卡仅 .work-media 参与选中（信息条保持默认光标，
    作者链接自身 cursor:pointer 继续正常点击）；作者卡身份行与卡片其余区域
    都可点击（前者选中、后者打开侧栏），整卡保持 pointer */
@@ -1175,6 +1456,19 @@ body.batch-mode .work-card {
 
 body.batch-mode .work-media {
   cursor: pointer;
+}
+
+/* 批量模式封面压暗（复刻抖音官方待选态）：顶部 50% 黑线性渐隐，到封面底缘约 12%——
+   官方渐变按整卡高度铺（封面只占卡高 74%），故封面底缘不归零；水平方向无变化。
+   z-index 压在 .work-video-controls(2) 之下：进度条/按钮不被蒙灰，点击靠 pointer-events 穿透；
+   骨架卡不参与（其 .work-media::after 已被静态高光占用） */
+body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.12) 100%);
+  pointer-events: none;
 }
 
 /* 批量模式 Shift 快速多选时禁止卡片文本被浏览器选中高亮：不走 CSS——user-select 类
@@ -1187,8 +1481,10 @@ body.batch-mode .work-media {
   display: flex;
   flex-direction: column;
   gap: var(--dy-sp-8);
-  /* 与作品卡信息条共用内容内边距；顶部留给身份行，让其命中区覆盖顶部留白 */
-  padding: 0 var(--dy-card-pad-x) var(--dy-card-pad-bottom);
+  /* 与作品卡信息条共用内容内边距；顶部留给身份行，让其命中区覆盖顶部留白。
+     2026-12-02：取消底部内边距——底栏固定 30px 并自己撑到卡片底缘，
+     与作品卡信息条等高 */
+  padding: 0 var(--dy-card-pad-x);
   min-width: 0;
   background: var(--dy-surface);
   border-radius: var(--dy-radius-lg);
@@ -1205,12 +1501,17 @@ body.batch-mode .work-media {
   transform: translateY(-1px);
 }
 
-/* 侧栏激活态与作品卡同款：只换整圈描边，不用「左侧色条 + 投影」的 toast 式强调 */
-.following-card.sidebar-active {
+/* 侧栏激活态与作品卡同款：整圈品牌红描边标注当前侧栏作者。
+   2026-12-02：底栏提亮/拉满/文字升亮方案整体撤除，回归最初的描边变色；
+   底栏高度维持 30px、贴卡片底缘（与作品卡信息条齐平） */
+.following-card.sidebar-active,
+.following-card.sidebar-active:hover {
   border-color: var(--dy-primary);
 }
 
-/* 头像与首字占位圆同构（48px 圆、占位底、可点击）：fallback 只补首字居中与字色 */
+/* 头像与首字占位圆同构（48px 圆、占位底）：fallback 只补首字居中与字色。
+   头像不再单独跳转作者主页——普通点击与卡片同语义（打开侧边作品栏），
+   跳主页唯一入口是 Ctrl/Cmd+点击卡片 */
 .following-avatar,
 .following-avatar-fallback {
   width: 48px;
@@ -1225,28 +1526,21 @@ body.batch-mode .work-media {
 .following-avatar {
   background-size: cover;
   background-position: center;
-  transition: opacity 0.3s ease, box-shadow 0.15s ease;
+  /* 头像无悬停特效：悬停只保留卡片的整体反馈，头像本体只做加载淡入 */
+  transition: opacity 0.3s ease;
 }
 
-/* 头像加载失败或无头像时的昵称首字占位圆，占据 img 原槽位 */
+/* 头像加载失败或无头像时的昵称首字占位圆，占据 img 原槽位。
+   头像与首字占位均无悬停光圈/描边：可点击语义由 pointer 光标与卡片 hover 承担，
+   避免悬停头像时出现与卡片特效叠层的第二层高亮 */
 .following-avatar-fallback {
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-18);
+  font-size: 18px; /* 头像首字：图形尺寸，不进排印阶梯 */
   user-select: none;
-  transition: color var(--dy-transition), box-shadow 0.15s ease;
-}
-
-/* 头像/首字占位均可点击打开作者主页：悬停必须给出明确可交互反馈 */
-.following-avatar:hover,
-.following-avatar-fallback:hover {
-  box-shadow: 0 0 0 2px var(--dy-primary), 0 0 0 5px var(--dy-brand-16);
-}
-
-.following-avatar-fallback:hover {
-  color: var(--dy-c-white);
+  transition: color var(--dy-transition);
 }
 
 /* .hidden 定义于文件前部，同特异性下会被上面的 display:flex 覆盖，须成对声明 */
@@ -1270,39 +1564,45 @@ body.batch-mode .work-media {
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 600;
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text);
   white-space: nowrap;
 }
 
-/* 信息区（批量开侧栏点击区）以一条细分隔线独立成次级区块：不使用亮色面板，
-   避免粉丝数/作品数/更新时间反客为主；文字保持次级色，视觉重心仍在身份行 */
+/* 信息区（批量开侧栏点击区）：不使用亮色面板、不画分隔线——2026-12-08 移除 1px 上边线，
+   顶部内边距改 8px 顶替原「1px 线 + 7px」的 8px 视觉内缩，34px 高度与文字位置不变；
+   文字保持次级色，视觉重心仍在身份行。卡片根已无底部内边距，底栏贴到卡片底缘 */
 .following-details {
   display: flex;
   flex-direction: column;
   gap: var(--dy-sp-4);
-  padding-top: 7px;
-  border-top: 1px solid var(--dy-border);
+  flex-shrink: 0;
+  height: var(--dy-card-info-height);
+  padding: 8px 0 0;
   min-width: 0;
 }
 
-/* 下行独占一行：粉丝数、作品数并排靠左 */
+/* 上行独占一行：作品数与更新日期并排靠左（更新日期随作品数同行展示） */
 .following-stats {
   display: flex;
   align-items: baseline;
   gap: var(--dy-sp-12);
-  font-size: var(--dy-fs-13);
+  font-size: var(--dy-fs-meta);
   line-height: 1.35;
   color: var(--dy-text-secondary);
   white-space: nowrap;
+  overflow: hidden;
 }
 
-/* 最近更新日期行：与统计行同级独立一行，占位时（未校准）显示 — */
+/* 更新日期：与作品数同行的次级文本，占位时（未校准）显示 —；超宽时省略而不是撑出卡片 */
 .following-update {
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-caption);
   line-height: 1.35;
   color: var(--dy-text-secondary);
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 骨架态与完整卡共享同一 DOM 结构（填充/降级只切换类名，不换根节点，
@@ -1317,18 +1617,10 @@ body.batch-mode .work-media {
   background: var(--dy-surface-elevated);
 }
 
-.following-skeleton .stat-followers,
 .following-skeleton .stat-works {
   height: 12px;
   border-radius: var(--dy-radius-sm);
   background: var(--dy-surface-elevated);
-}
-
-.following-skeleton .stat-followers {
-  width: 64px;
-}
-
-.following-skeleton .stat-works {
   width: 48px;
 }
 
@@ -1351,7 +1643,9 @@ body.batch-mode .work-media {
 .sidebar {
   width: 650px;
   min-width: 0;
-  /* 宽度由 JS 按档位写入（列数不封顶，止于主网格 1 列关注卡的可用上限），此处不设 max-width */
+  /* 宽度由 JS 按档位写入（档位宽 = N×侧栏固定卡宽 + 间距 + 内边距 + 滚动条槽，卡宽来自
+     「外观 → 侧边栏卡片 → 卡片尺寸」，与主网格卡宽解耦）；列数不封顶，止于主网格至少保留
+     两列最小卡宽的可用上限，此处不设 max-width */
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -1377,40 +1671,28 @@ body.batch-mode .work-media {
   scrollbar-gutter: stable;
 }
 
-/* 作者上下文头：吸顶保留身份与统计；滚动作品时仍能确认当前作者。
-   头节点是 sidebarBody 的正常流子项 + sticky，不改变虚拟化滚动容器 */
+/* 作者上下文头：滚动区之上的常驻区（.sidebar 的 flex 子项，不进入 .sidebar-body 滚动容器）。
+   头节点移出 scroll 容器后，原生滚动条只覆盖作品列表，轨道起点落在头下方——不再侵入头部行。
+   保留相对定位 + z-index，让底部投影压在列表首行之上而不被卡片盖住 */
 .sidebar-author-head {
-  position: sticky;
-  top: 0;
+  flex: 0 0 auto;
+  position: relative;
   z-index: 6;
   display: flex;
   align-items: center;
-  /* 与顶栏同高同距：min-height 44px + 上下 5px 内边距，34px 动作按钮与顶栏控件同基线；
-     左右内边距沿用顶栏的 8px（右侧），1 列侧栏（236px）下 4 个可见按钮仍不出框 */
-  min-height: var(--topbar-height);
+  /* 五区统一：min-height 48px + 上下 8px 内边距 = 32px 内容行；
+     左右 14px 与顶栏/组别栏/详情底栏同距 */
+  min-height: var(--dy-bar-h);
   gap: var(--dy-sp-8);
-  padding: 5px 8px;
-  background: rgba(24, 25, 36, 0.97);
-  border-bottom: 1px solid var(--dy-w-08);
-  box-shadow: 0 8px 20px var(--dy-b-15);
-}
-
-.sidebar-author-avatar {
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: linear-gradient(145deg, #36394d, #242634);
-  background-size: cover;
-  background-position: center;
-  box-shadow: inset 0 0 0 1px var(--dy-w-08);
-  color: var(--dy-w-90);
-  font-size: var(--dy-fs-12);
-  font-weight: 600;
-  transition: opacity 0.2s ease;
+  padding: var(--dy-bar-pad) var(--dy-bar-pad-x);
+  background: var(--dy-bg-panel);
+  /* 底边线走 inset 阴影（不占布局）：48px 总高与顶栏/组别栏/详情底栏一致；
+     底部投影仍压在列表首行之上 */
+  box-shadow: inset 0 -1px 0 var(--dy-w-08), 0 8px 20px var(--dy-b-15);
 }
 
 /* 身份头单行：昵称/状态 → 统计 → 动作按钮组，统计过长时省略，优先保留身份 */
+
 .sidebar-author-meta {
   display: flex;
   align-items: baseline;
@@ -1428,11 +1710,12 @@ body.batch-mode .work-media {
   max-width: 55%;
 }
 
-/* 头部动作按钮组：单行常驻右侧，不参与统计文本的收缩 */
+/* 头部动作按钮组：单行常驻右侧，不参与统计文本的收缩；
+   与导航轨/详情底栏按钮组同为 6px 间距（按钮 margin 统一为 0，间距只由容器 gap 承担） */
 .sidebar-author-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--dy-sp-6);
   flex-shrink: 0;
 }
 
@@ -1440,7 +1723,7 @@ body.batch-mode .work-media {
   min-width: 0;
   overflow: hidden;
   color: var(--dy-text);
-  font-size: var(--dy-fs-13);
+  font-size: var(--dy-fs-body);
   font-weight: 600;
   line-height: 1.4;
   text-decoration: none;
@@ -1464,7 +1747,7 @@ body.batch-mode .work-media {
   border-radius: var(--dy-radius-sm);
   background: rgba(53, 214, 176, 0.12);
   color: var(--dy-c-mint);
-  font-size: var(--dy-fs-10);
+  font-size: var(--dy-fs-footnote);
   font-weight: 500;
   line-height: 14px;
 }
@@ -1478,58 +1761,32 @@ body.batch-mode .work-media {
   flex: 1;
   overflow: hidden;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-11);
+  font-size: var(--dy-fs-meta);
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sidebar-author-action {
-  display: flex;
-  /* 与顶栏同行控件同高（#topBar .sb-field / .sb-scope = 34px） */
-  width: 34px;
-  height: 34px;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--dy-radius);
-  background: transparent;
-  color: var(--dy-text-muted);
-  cursor: pointer;
-  transition: var(--dy-t-bg-color);
-}
-
-.sidebar-author-action:hover {
-  background: var(--dy-w-08);
-  color: var(--dy-text);
-}
-
-/* 入口请求在途：保留占位但不可重复点击 */
-.sidebar-author-action:disabled {
-  opacity: 0.5;
-  cursor: default;
-  background: transparent;
-  color: var(--dy-text-muted);
-}
-
+/* 头部动作按钮：几何与 normal/hover/disabled 由「控制条纯图标按钮」统一规则提供 */
 .sidebar-author-action.hidden {
   display: none;
 }
 
-.sidebar-author-action svg {
-  display: block;
-}
-
 .sidebar-works-grid {
   display: grid;
-  /* 轨宽恒为档位卡宽（--sb-card-size，Sidebar.initSidebar 注入）：档位宽 wN 按
-     N×卡宽 + 间距 + 内边距 + 滚动条槽精确推算，auto-fill 由此恰好排出 N 列、零余量。
-     卡宽不得再跟随主网格实际落笔宽——那样轨宽与档位宽脱钩，面板里会留出大片空白 */
-  grid-template-columns: repeat(auto-fill, var(--sb-card-size, 199px));
+  /* 轨宽 = 设置「外观 → 侧边栏卡片 → 卡片尺寸」的固定值（appearance.apply 写根变量，
+     Sidebar #applyCardMetrics 按档位写节点内联值，两者同源 config.SIDEBAR_CARD_SIZE）。
+     列数由 JS 以内联 grid-template-columns: repeat(N, 卡宽) 落笔——固定卡宽下 auto-fill
+     的余量分配与列数不必和面板档位严格对应；下面的 auto-fill 仅在 JS 尚未注入时兜底。
+     少量取整余量由 justify-content 吸收。间距独立于主网格（--sb-card-gap =
+     config.SIDEBAR_CARD_GAP，缺省 8px，外观设置「侧边栏卡片 → 间距与边距」可改），
+     档位宽公式按同一常数计算，CSS 与布局数学同源 */
+  grid-template-columns: repeat(auto-fill, var(--sb-card-size, 220px));
   justify-content: center;
-  gap: var(--sb-grid-gap, 6px);
-  padding: var(--sb-grid-padding, 8px);
+  /* 间距与内边距同读一个变量（2026-12-08 内外同距）：四周留白 = 卡间留白，
+     面板档位宽公式里的「(N−1) 列间距 + 左右内边距」也合并成 (N+1) 个同值间距 */
+  gap: var(--sb-card-gap, 8px);
+  padding: var(--sb-card-gap, 8px);
   contain: layout style paint;
 }
 
@@ -1542,7 +1799,8 @@ body.batch-mode .work-media {
   /* 描边把卡片从面板底色上分离出来（主网格卡片是无底容器，两者形态本就不同） */
   border: 1px solid var(--dy-border);
   transition: var(--dy-t-border);
-  /* 纵向两段：封面链接按 3:4 定高、信息条固定 24px（日期 + ♥/★ + 存入 四元素行） */
+  /* 纵向两段：封面链接按 3:4 定高、信息条固定高（日期 + ♥/★ + 存入 四元素行；
+     高度/内边距与作品卡 .work-info 同源（--dy-card-info-height / --dy-card-pad-*） */
   display: flex;
   flex-direction: column;
   /* 不用 content-visibility:auto：媒体生命周期由 Sidebar 的显式升降级（IntersectionObserver）
@@ -1555,7 +1813,7 @@ body.batch-mode .work-media {
   display: block;
   width: 100%;
   flex: 0 0 auto;
-  /* 封面 3:4 与作品域 .work-media 同构：卡片高 = 卡宽×4/3 + 信息条 24px */
+  /* 封面 3:4 与作品域 .work-media 同构：卡片高 = 卡宽×4/3 + 信息条 --dy-card-info-height */
   aspect-ratio: 3 / 4;
   /* 图集条目悬浮 zoom 裁在封面区内（不越界压到下方信息条），与作品域 .work-media 同义 */
   overflow: hidden;
@@ -1564,8 +1822,9 @@ body.batch-mode .work-media {
 .sidebar-work-cover {
   width: 100%;
   height: 100%;
-  /* div+background-image：裂图无载体；探针成功才提交背景图层 */
-  background: var(--dy-surface-elevated);
+  /* div+background-image：裂图无载体；探针成功才提交背景图层。未加载时保持透明，
+     不渲染任何占位图标/文案/底色，直接露出卡片本体 */
+  background-color: transparent;
   background-size: cover;
   background-position: center;
   /* transform 半段是图集条目的悬浮 zoom（与作品域图集卡同速），opacity 半段是预览/封面切换 */
@@ -1583,6 +1842,7 @@ body.batch-mode .work-media {
 .sidebar-work-player {
   position: absolute;
   inset: 0;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -1601,27 +1861,18 @@ body.batch-mode .work-media {
   opacity: 0;
 }
 
-.sidebar-work-cover-placeholder {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--dy-surface-elevated);
-  color: var(--dy-text-muted);
-  font-size: var(--dy-fs-24);
-}
-
-/* 信息条：发布日期 + 点赞/收藏状态按钮 + 「存入」按钮。比作品域 .work-info（30px）更矮的
-   侧栏专属 24px：纵向内边距 2px、内容行 20px 全部交给可点控件，紧凑不挤压封面可视面积 */
+/* 信息条：发布日期 + 点赞/收藏状态按钮 + 「存入」按钮。高度与内边距和作品域 .work-info
+   完全同源（--dy-card-info-height = 34px + --dy-card-pad-top/x/bottom = 8px，2026-12-08
+   由侧栏专属的 24/28px 口径对齐过来）；条内 24px 图标按钮（.sidebar-presence /
+   .sidebar-work-save）在 34px 条内垂直居中，上下视觉留白各 5px，不靠缩小触点去贴合 8px 内边距 */
 .sidebar-work-info {
   display: flex;
   align-items: center;
   gap: var(--dy-sp-4);
-  height: 24px;
+  height: var(--dy-card-info-height);
   flex: 0 0 auto;
-  padding: 2px var(--dy-card-pad-x);
-  font-size: var(--dy-fs-11);
+  padding: var(--dy-card-pad-top) var(--dy-card-pad-x) var(--dy-card-pad-bottom);
+  font-size: var(--dy-fs-meta);
   line-height: 16px;
   background: var(--dy-surface-elevated);
 }
@@ -1629,37 +1880,52 @@ body.batch-mode .work-media {
 .sidebar-work-date {
   flex-shrink: 0;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-11);
+  font-size: var(--dy-fs-caption);
   line-height: 16px;
+  /* 与作品域 .work-create-time 同日期的排版口径：等宽数字，列间数字不抖动 */
+  font-variant-numeric: tabular-nums;
 }
 
 /* 点赞/收藏域状态按钮（♥ 点赞 / ★ 收藏，点击切换远端状态并同步域）：两态常显——存在 =
-   .on 高亮着色，不存在 = 暗色；pending = 请求在途禁用。图标取自 SVG 符号（见 options.html 图标区） */
+   .on 高亮着色，不存在 = 暗色；pending = 请求在途禁用。图标取自 SVG 符号（见 options.html 图标区）。
+   几何 = 与「纯图标按钮」同一口径的方形命中区：24×24、四边 padding 同值 3px（18 图标 +
+   3×2 = 24，居中不偏），悬浮/按下底为圆角方块而非横向胶囊；信息条 28 = 2 + 24 + 2，
+   行高数学不变（勿改回「height 20 + padding 0 4px」的非对称写法） */
 .sidebar-presence {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: var(--dy-sp-2);
-  height: 20px;
-  padding: 0 4px;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 3px;
   border: 0;
   border-radius: var(--dy-radius-sm);
   background: none;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-10);
+  font-size: var(--dy-fs-caption);
   line-height: 1;
   opacity: 0.4;
   cursor: pointer;
-  transition: opacity var(--dy-transition), color var(--dy-transition);
+  transition: opacity var(--dy-transition), color var(--dy-transition),
+    background var(--dy-transition);
 }
 
 .sidebar-presence svg {
   display: block;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
 }
 
-.sidebar-presence:hover:not(:disabled) {
+.sidebar-presence:hover:not(:disabled):not(.pending) {
   opacity: 1;
   background: var(--dy-w-08);
+}
+
+.sidebar-presence:active:not(:disabled):not(.pending) {
+  opacity: 1;
+  background: var(--dy-w-12);
 }
 
 .sidebar-presence.on {
@@ -1679,17 +1945,18 @@ body.batch-mode .work-media {
   cursor: default;
 }
 
-/* 「入库」按钮两态（单控件 = 动作 + 状态）：外观与 ♥/★ 完全同款——无边框无底色，
-   未入库为暗态（opacity .4），已入库 .in-works 提亮为灰白色并常显（再点即移出） */
-
+/* 「入库」按钮两态（单控件 = 动作 + 状态）：外观与 ♥/★ 完全同款——无边框无底色、
+   24×24 方形命中区（四边 padding 同值 3px）、未入库为暗态（opacity .4），已入库
+   .in-works 提亮为灰白色并常显（再点即移出） */
 .sidebar-work-save {
   margin-left: auto;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 20px;
-  padding: 0 4px;
+  width: 24px;
+  height: 24px;
+  padding: 3px;
   border: 0;
   border-radius: var(--dy-radius-sm);
   background: none;
@@ -1701,11 +1968,19 @@ body.batch-mode .work-media {
 
 .sidebar-work-save svg {
   display: block;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
 }
 
 .sidebar-work-save:hover:not(:disabled) {
   opacity: 1;
   background: var(--dy-w-08);
+}
+
+.sidebar-work-save:active:not(:disabled) {
+  opacity: 1;
+  background: var(--dy-w-12);
 }
 
 /* 已入库：灰白色常显（与 ♥/★ 的 .on 同语义的「已激活」态） */
@@ -1731,11 +2006,23 @@ body.batch-mode .work-media {
   display: none;
 }
 
+/* 加载失败文案（常驻双节点的另一半）：失败时 spinner 隐藏、文案显示 */
+.sidebar-loader-text {
+  font-size: var(--dy-fs-body);
+  color: var(--dy-text-secondary);
+}
+
+/* .spinner 自带 display:inline-block 且位于通用 .hidden 之后，同特异性会原样覆盖——
+   依赖显隐成对声明（同 .sidebar-loader.hidden），失败态收起加载圈必须走本条 */
+.sidebar-loader .spinner.hidden {
+  display: none;
+}
+
 /* 列表终点提示：全部页取完时驻底；克制的中性小字，不做成条状容器 */
 .sidebar-end-notice {
   padding: 6px 8px 14px;
   text-align: center;
-  font-size: var(--dy-fs-11);
+  font-size: var(--dy-fs-meta);
   color: var(--dy-text-muted);
 }
 
@@ -1743,68 +2030,36 @@ body.batch-mode .work-media {
   display: none;
 }
 
+/* 分割条：6px 透明命中区 + 1px 发丝线（2026-12-08 按 B 方案替换原 5px 实体带与常驻
+   5×48 胶囊把手）。线贴 handle 右缘 = 侧栏左缘，作为左右两区唯一的边界线；侧栏自身
+   不再画 border-left（否则双线）。悬停提亮、拖动变系统蓝；只改颜色、不改宽度/尺寸 */
 .sidebar-resize-handle {
   width: 6px;
   cursor: col-resize;
   flex-shrink: 0;
   background: transparent;
-  transition: background 0.15s;
   position: relative;
   z-index: 10;
 }
 
-/* 侧栏收起时分割条整体不可见：无侧栏可拖拽，缝线与把手不应残留。
-   仅隐藏可见性、保留 6px 占位——批量条居中公式与网格宽度计算不受影响 */
-.content-row:has(> .sidebar.sidebar-zero) .sidebar-resize-handle {
-  visibility: hidden;
-}
-
-/* 分割条：缝线贯穿内容行全高（展开态可见），悬停/拖动时加粗变主色。
-   点击收起 / 拖拽调宽（展开态） */
 .sidebar-resize-handle::before {
   content: "";
   position: absolute;
-  left: 50%;
+  right: 0;
   top: 0;
   bottom: 0;
-  transform: translateX(-50%);
-  width: 5px;
-  background: var(--dy-border);
-  transition: width 0.15s, background 0.15s;
-}
-
-/* 侧栏展开时提亮缝线：与面板底色的明度差共同构成明确的左右边界（折叠态保持低调） */
-.content-row:has(> .sidebar:not(.sidebar-zero)) .sidebar-resize-handle::before {
+  width: 1px;
   background: var(--dy-border-light);
+  transition: background 0.15s;
 }
 
-/* 把手：与缝线同宽的小长块（可抓取段），悬停/拖动随缝线一起变主色 */
-.sidebar-resize-handle::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 5px;
-  height: 48px;
-  border-radius: var(--dy-r-pill);
-  background-color: var(--dy-w-35);
+/* 悬停提亮、拖动变主色：只改颜色，不改几何；折叠态整坞 display:none，无需单独降调 */
+.sidebar-resize-handle:hover::before {
+  background: var(--dy-w-35);
 }
 
-.sidebar-resize-handle:hover,
-.sidebar-resize-handle.active {
-  background: transparent;
-}
-
-.sidebar-resize-handle:hover::before,
 .sidebar-resize-handle.active::before {
-  width: 8px;
-}
-
-.sidebar-resize-handle:hover::after,
-.sidebar-resize-handle.active::after {
-  width: 8px;
-  height: 64px;
+  background: var(--dy-primary);
 }
 
 /* ===== 按钮系统 ===== */
@@ -1829,10 +2084,83 @@ body.batch-mode .work-media {
   display: block;
 }
 
+/* ===== 控制条纯图标按钮 .bar-icon-btn（五区统一） =====
+   适用：导航轨域切换/工具、顶栏与组别栏图标入口、侧栏作者头动作、详情底栏与卡片预览控件。
+   统一几何：34×34（--dy-icon-btn-size）、零 padding、零 margin、--dy-radius 圆角；
+   normal = 透明底 + 72% 白图标；hover = w-08 底 + 纯白；active = w-12 底（不缩放）；
+   选中 = w-16 底 + 纯白（导航轨激活由 .ds-slider 承载，按钮自身保持透明）。
+   各区只保留语义差异（品牌色、点赞/收藏着色、禁用等），不得改回各自尺寸/内边距。 */
+.bar-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--dy-icon-btn-size);
+  height: var(--dy-icon-btn-size);
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--dy-radius);
+  background: transparent;
+  color: var(--dy-w-72);
+  cursor: pointer;
+  transform: none;
+  user-select: none;
+  transition: background var(--dy-transition), color var(--dy-transition), opacity var(--dy-transition);
+}
+
+.bar-icon-btn:hover {
+  background: var(--dy-w-08);
+  color: var(--dy-text);
+  transform: none;
+}
+
+.bar-icon-btn:active {
+  background: var(--dy-w-12);
+  color: var(--dy-text);
+  transform: none;
+}
+
+.bar-icon-btn:disabled {
+  background: transparent;
+  color: var(--dy-text-muted);
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* 选中态：中性开关的表面反馈（批量开关、任务入口等）；具体着色
+   （品牌红 / 点赞红 / 收藏黄 / 入库白）由各区语义规则覆盖 */
+.bar-icon-btn[aria-pressed="true"],
+.menu-item.is-open {
+  background: var(--dy-w-16);
+  color: var(--dy-c-white);
+}
+
+.bar-icon-btn[aria-pressed="true"]:hover,
+.menu-item.is-open:hover {
+  background: var(--dy-w-20);
+  color: var(--dy-c-white);
+}
+
+/* 导航轨域激活例外：填充由 .ds-slider 承载，按钮自身保持透明（悬浮/按下也不铺底） */
+.ds-btn.active,
+.ds-btn.active:hover,
+.ds-btn.active:active {
+  background: transparent;
+  color: var(--dy-c-white);
+}
+
+.bar-icon-btn svg {
+  display: block;
+  width: var(--dy-icon-btn-glyph);
+  height: var(--dy-icon-btn-glyph);
+}
+
 .dy-btn {
   gap: var(--dy-sp-6);
   padding: var(--dy-btn-pad-y) var(--dy-btn-pad-x);
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-body);
   border: 1px solid var(--dy-border);
   border-radius: var(--dy-radius);
   background: var(--dy-surface);
@@ -1890,41 +2218,27 @@ body.batch-mode .work-media {
   transform: scale(1.03);
 }
 
-/* footer 按钮内快捷键徽标（与键盘直达绑定一致，见 docs/11）：currentColor 跟随按钮
-   文字色（danger 红字即红徽标），半透明白底在填充/描边/ghost 三型按钮上均可读 */
-.dy-btn-kbd {
-  padding: 0 6px;
-  border: 1px solid currentColor;
-  border-bottom-width: 2px;
-  border-radius: var(--dy-radius-sm);
-  background: var(--dy-w-08);
-  color: inherit;
-  font-family: inherit;
-  font-size: var(--dy-fs-11);
-  font-weight: 400;
-  line-height: 16px;
-  opacity: 0.85;
-}
-
 .dy-btn-sm {
   padding: var(--dy-btn-pad-y) var(--dy-btn-pad-x);
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-meta);
 }
 
 .btn-icon {
   line-height: 1;
 }
 
-.dy-btn .btn-icon {
-  margin-right: 4px;
-}
-
 
 
 /* ===== 详情覆盖层（对齐抖音播放界面：全宽播放器 + 56px 播放条） ===== */
 #detailOverlay {
-  position: fixed;
+  /* 与网格同层级驻留 #gridZone（见 .grid-zone）：详情打开时绝对覆盖网格区，随侧栏
+     瓜分自适应收放——零补偿定位（原 body 级 fixed 全屏覆盖层已迁入文档流） */
+  position: absolute;
   inset: 0;
+  /* 裁掉 ::before 的放大外溢：背景层按 25% 面积绘制后 scale(4) 铺满（见 ::before），
+     放大后的边缘不得渗入侧栏区域。absolute 子元素（关闭钮/上下切换器）以本层为定位
+     基准，不受 overflow 影响 */
+  overflow: hidden;
   /* 不透明底色兜底：背景图全部失效时降级为纯深色而非透出底层页面 */
   background: #101120;
   z-index: 200;
@@ -1944,15 +2258,20 @@ body.batch-mode .work-media {
 #detailOverlay::before {
   content: '';
   position: absolute;
-  top: -20px;
-  left: -20px;
-  right: -20px;
-  bottom: -20px;
+  top: -5px;
+  left: -5px;
+  width: calc(25% + 2.5px);
+  height: calc(25% + 2.5px);
   background-image: var(--bg-url);
   background-size: cover;
   background-position: center;
-  /* 全亮度（对齐抖音播放器）：压暗(0.8)与边缘渐晕曾叠加致两缘过暗、左上关闭钮难辨，已废弃 */
-  filter: blur(70px);
+  /* 全亮度（对齐抖音播放器）：压暗(0.8)与边缘渐晕曾叠加致两缘过暗、左上关闭钮难辨，已废弃。
+     模糊层按 1/4 面积栅格化后 scale(4) 铺满：等效大半径模糊的观感，但采样像素只有 1/16；
+     blur(18px) 是缩放前的半径，放大后视觉半径仍接近旧的 70px。calc 多出的 2.5px 与
+     top/left 负偏移在 4× 后约 10px，覆盖边缘防 blur 硬切 */
+  transform: scale(4);
+  transform-origin: 0 0;
+  filter: blur(18px);
   z-index: 0;
   contain: strict;
 }
@@ -1963,13 +2282,53 @@ body.batch-mode .work-media {
   z-index: 1;
 }
 
+/* 视频播放期间关闭三项控件背景模糊：每帧对动态视频采样 backdrop-filter 是持续合成开销；
+   浅色遮罩底仍保留，暂停/切图即恢复玻璃感 */
+body.detail-video-playing .detail-nav-btn,
+body.detail-video-playing #detailClose,
+body.detail-video-playing #detailSwitcher,
+body.detail-video-playing .detail-rail-btn {
+  backdrop-filter: none;
+}
+
 #detailOverlay.hidden {
   display: none;
 }
 
-/* 播放器层：全屏宽；flex:1 使其高度 = 视口 - 播放条，与底栏零重叠 */
+/* ===== 详情层入流（2026-11-16）=====
+   详情层与网格同层级驻留 #gridZone（contentRow 首位，见 .grid-zone 与 #detailOverlay）：
+   详情打开（body.detail-open，openDetail/openDetailExternal 置位、closeDetail 复位）时
+   顶栏与左侧导航轨隐藏——body 网格首行（auto）与首列随之塌缩，网格区占满整个界面；
+   详情层绝对覆盖网格区、侧栏在文档流内与之瓜分 = 侧栏既有 flex 伸缩的原生行为，
+   展开/收起/拖宽零补偿定位。网格保持挂载仅被覆盖（ResizeObserver 照常工作，关详情
+   即恢复无需重渲）；分割条常驻可点（拖宽实时联动详情右缘、单击折叠/展开照常）。
+   原 fixed 覆盖层的随宽补偿（overlay 右缘偏移/切换器偏移/分割条提层）已随入流全部废除。
+   2026-12-08 起侧栏独立为 body 第三列：详情态模板收成「内容 + 作品栏坞」两列，
+   顶栏/左轨隐藏后首行塌缩，坞仍从顶端贯穿到底部，详情与侧栏照常瓜分 */
+body.detail-open {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+body.detail-open #groupBar,
+body.detail-open #topBar,
+body.detail-open .nav-rail {
+  display: none;
+}
+
+/* 单列 + 坞列模板下：主列回到第 1 列（导航轨列已随模板塌缩），作品栏坞固定第 2 列 */
+body.detail-open #appBody {
+  grid-column: 1;
+}
+
+body.detail-open .right-dock {
+  grid-column: 2;
+}
+
+/* 播放器层：占满底栏以上的内容区；底栏单独占 --dy-bar-h，不再覆盖画面 */
 .detail-body {
-  flex: 1;
+  flex: 0 0 auto;
+  height: calc(100% - var(--dy-bar-h));
+  min-height: 0;
   display: block;
   width: 100%;
   overflow: hidden;
@@ -1977,18 +2336,16 @@ body.batch-mode .work-media {
   position: relative;
 }
 
-/* 清晰画面区：居中，宽度随媒体宽高比自适应（--media-aspect 由详情 JS 写入：视频
-   loadedmetadata / 图片探针 naturalWidth，切作品复位 9:16 缺省）。竖版/横版/方形一律
-   按可视高度等比铺满零裁切、超出视口宽才截断——旧 39.3vw 封顶会让横版在满高列内只剩
-   一条居中横带（2026-09-29 废弃）；媒体 contain 完整显示，列内留白由 overlay 模糊
-   背景透出填充 */
+/* 清晰画面区：居中，宽度按内容区高度（视口高 − 底栏）与媒体宽高比自适应。
+   竖版/横版/方形一律等比铺满内容区、零裁切；媒体 contain 完整显示，列内留白
+   由 overlay 模糊背景透出填充。底栏不再覆盖内容，画面到内容区下缘结束。 */
 .media-view {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 50%;
   transform: translateX(-50%);
-  width: min(100%, calc((100vh - var(--detail-bar-height)) * var(--media-aspect, 0.5625)));
+  width: min(100%, calc((100vh - var(--dy-bar-h)) * var(--media-aspect, 0.5625)));
   overflow: hidden;
 }
 
@@ -2053,7 +2410,7 @@ body.batch-mode .work-media {
   background: var(--dy-b-55);
   padding: 8px 16px;
   border-radius: var(--dy-radius);
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-body);
   pointer-events: none;
 }
 
@@ -2085,6 +2442,11 @@ body.batch-mode .work-media {
 
 .detail-body:hover .detail-nav-btn,
 .detail-nav-btn:focus-visible {
+  opacity: 1;
+}
+
+/* 图集模式：翻页箭头常显，不随 hover 自动隐藏（视频模式无箭头，仍由 .hidden 关闭） */
+#detailOverlay.note-mode .detail-nav-btn {
   opacity: 1;
 }
 
@@ -2136,14 +2498,14 @@ body.batch-mode .work-media {
   overflow: hidden;
 }
 
-/* 关闭按钮（对齐抖音：68px 圆形 + 细线 ✕）
+/* 关闭按钮（56px 圆形 + 细线 ✕，与图集左右箭头同尺寸；较抖音原版 68px 收小一档）
    与图集箭头 / 作品切换共用 --detail-ctl-* 玻璃材质 */
 #detailClose {
-  position: fixed;
+  position: absolute;
   top: 40px;
   left: 40px;
-  width: 68px;
-  height: 68px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -2188,17 +2550,18 @@ body.batch-mode .work-media {
   }
 }
 
-/* 播放条：56px 通栏贴底，三分区（controls/meta/actions）沿旧结构 */
+/* 播放条：与顶栏/组别栏/侧栏作者头同高（52px）通栏贴底，三分区（controls/meta/actions）沿旧结构；
+   上下 8px + 36px 内容行，左右 14px */
 #detailBottomBar {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--dy-sp-10);
   background: var(--dy-b-55);
-  padding: 0 20px;
+  padding: var(--dy-bar-pad) var(--dy-bar-pad-x);
   flex-shrink: 0;
   z-index: 30;
-  height: var(--detail-bar-height);
+  height: var(--dy-bar-h);
 }
 
 .bar-group {
@@ -2208,7 +2571,7 @@ body.batch-mode .work-media {
   min-width: 0;
 }
 
-.bar-controls {
+.bar-tools {
   flex-shrink: 0;
 }
 
@@ -2221,15 +2584,7 @@ body.batch-mode .work-media {
   flex-shrink: 0;
 }
 
-.bar-divider {
-  width: 1px;
-  height: 20px;
-  background: var(--dy-w-12);
-  flex-shrink: 0;
-}
-
-/* 进度条：贴播放条顶缘通栏，键盘可达（role=slider + tabindex）。
-   视频模式 .track-wrap 连续轨道；图集模式 #noteSegs 分段进度（由 JS 生成段落） */
+/* 进度条基础轨道（视频连续 / 图集分段）；最终贴合位置由后文 #detailProgress seam 覆盖 */
 #detailProgress {
   position: absolute;
   left: 0;
@@ -2261,7 +2616,7 @@ body.batch-mode .work-media {
   left: 0;
   right: 0;
   height: 3px;
-  border-radius: 0 0 var(--dy-radius-sm) var(--dy-radius-sm);
+  border-radius: var(--dy-r-pill);
   background: var(--dy-w-20);
   overflow: hidden;
   transition: height 0.12s;
@@ -2312,7 +2667,7 @@ body.batch-mode .work-media {
   background: var(--dy-b-80);
   padding: 3px 8px;
   border-radius: var(--dy-radius-sm);
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-meta);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   opacity: 0;
@@ -2368,17 +2723,18 @@ body.batch-mode .work-media {
   background: var(--dy-c-white);
 }
 
-/* 上/下作品切换胶囊（对齐抖音 ⌃⌄）：右缘垂直居中。
-   必须用 ID 选择器：#detailOverlay>*（1,0,0）会覆盖类选择器的 position:fixed，
+/* 上/下作品切换胶囊（对齐抖音 ⌃⌄）：详情层右缘垂直居中。
+   必须用 ID 选择器：#detailOverlay>*（1,0,0）会覆盖类选择器的 position:absolute，
    导致切换器跌回流内布局、把播放条顶下来，内容区底部与进度条之间出现空隙。
-   垂直基准 = 视口减去底栏（--detail-bar-height）：与左右导航箭头一致，
-   居中不考虑底栏高度（箭头绝对定位于 .detail-body 内天然排除底栏，此处的 fixed
-   必须用 calc 显式扣除，否则比箭头中心线低半个底栏高度）。
+   定位基准 = 详情层（与网格同层级驻留 #gridZone，随侧栏瓜分自适应收放，右缘恒贴
+   层缘，无需任何随宽补偿）；垂直基准 = 详情层减去底栏（--dy-bar-h）：与
+   左右导航箭头一致，居中不考虑底栏高度（箭头绝对定位于 .detail-body 内天然排除
+   底栏，此处必须用 calc 显式扣除，否则比箭头中心线低半个底栏高度）。
    材质与关闭钮 / 图集箭头共用 --detail-ctl-* */
 #detailSwitcher {
-  position: fixed;
+  position: absolute;
   right: 18px;
-  top: calc((100% - var(--detail-bar-height)) / 2);
+  top: calc((100% - var(--dy-bar-h)) / 2);
   transform: translateY(-50%);
   z-index: 30;
   display: flex;
@@ -2389,6 +2745,153 @@ body.batch-mode .work-media {
   border-radius: var(--dy-r-pill);
   overflow: hidden;
   backdrop-filter: var(--detail-ctl-blur);  box-shadow: var(--detail-ctl-shadow);
+}
+
+/* 切换器上方的作者头像（对齐抖音右缘信息柱）：48px 圆形、圆心与下方 40px 操作列
+   同轴（距右缘 38px，故右缘 14px），垂直间距 12px（胶囊半高 37 + 间距 12 + 头像
+   48 = 偏移 -97）。外层 <a href> 承载真链接语义（普通左键由 JS 拦截开侧边栏，
+   Ctrl/Cmd/中键/右键走浏览器默认）；内层 div 承载背景图（探针成功才提交），
+   无头像/失效时整条链接隐藏 */
+#detailAuthorLink {
+  display: block;
+  position: absolute;
+  /* 48px 头像比 40px 胶囊/按钮每侧宽 4px，右缘回退 4px（18 → 14），
+     保证圆心与下方 40px 操作列同一条中心线（距右缘 38px） */
+  right: 14px;
+  top: calc((100% - var(--dy-bar-h)) / 2 - 97px);
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  z-index: 30;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+#detailAuthorLink:hover {
+  transform: scale(1.04);
+}
+
+#detailAuthorLink:active {
+  transform: scale(0.97);
+}
+
+#detailAuthorLink:focus-visible {
+  outline: 2px solid var(--dy-w-90);
+  outline-offset: 2px;
+}
+
+#detailAuthorLink.hidden {
+  display: none;
+}
+
+#detailAuthorAvatar {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 1px solid var(--detail-ctl-border);
+  background-color: var(--detail-ctl-bg);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  /* 图片裁进内边距盒：1px 描边落在图片之外，深色画面下仍能看见头像轮廓 */
+  background-clip: padding-box;
+  box-shadow: var(--detail-ctl-shadow);
+  pointer-events: none;
+  transition: border-color var(--dy-transition);
+}
+
+#detailAuthorLink:hover #detailAuthorAvatar {
+  border-color: var(--detail-ctl-border-hover);
+}
+
+/* 切换器下三态动作：与切换器/头像同右缘，竖排 40px 玻璃圆钮（间距 12px）。
+   点赞 / 收藏 / 入库均为两态常显的图标按钮：active 着色见各自 .on 规则，
+   请求在途 disabled 压暗。材质与构图对齐抖音原生播放界面的右缘操作列 */
+#detailActionRail {
+  position: absolute;
+  right: 18px;
+  top: calc((100% - var(--dy-bar-h)) / 2 + 49px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 30;
+}
+
+.detail-rail-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--detail-ctl-border);
+  background: var(--detail-ctl-bg);
+  color: var(--dy-w-72);
+  box-shadow: var(--detail-ctl-shadow);
+  backdrop-filter: var(--detail-ctl-blur);
+  cursor: pointer;
+  transition: background var(--dy-transition), border-color var(--dy-transition),
+    color var(--dy-transition), transform 0.15s ease, opacity var(--dy-transition);
+}
+
+.detail-rail-btn svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+
+.detail-rail-btn:hover:not(:disabled) {
+  background: var(--detail-ctl-bg-hover);
+  border-color: var(--detail-ctl-border-hover);
+  transform: scale(1.04);
+}
+
+.detail-rail-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.detail-rail-btn:focus-visible {
+  outline: 2px solid var(--dy-w-90);
+  outline-offset: 2px;
+}
+
+.detail-rail-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* active 着色：点赞品牌红 / 收藏 warning 黄 / 入库白（与侧栏 ♥/★/书签同语义） */
+#detailLikeBtn.on {
+  color: var(--dy-c-brand-hover);
+}
+
+#detailCollectBtn.on {
+  color: var(--dy-c-warning);
+}
+
+#detailSaveBtn.on {
+  color: var(--dy-c-white);
+  background: var(--dy-w-20);
+  border-color: var(--dy-w-55);
+}
+
+#detailSaveBtn.on:hover:not(:disabled) {
+  background: var(--dy-w-20);
+  border-color: var(--dy-w-72);
+}
+
+/* 窄高窗口压缩操作列：3×34 + 2×8 比默认少 26px，避免贴到播放条 */
+@media (max-height: 560px) {
+  #detailActionRail {
+    gap: 8px;
+  }
+
+  .detail-rail-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .detail-rail-btn svg {
+    width: 18px;
+    height: 18px;
+  }
 }
 
 #detailSwitcher button {
@@ -2434,21 +2937,17 @@ body.batch-mode .work-media {
   opacity: 1;
 }
 
-.detail-bar-btn {
-  flex-shrink: 0;
-  height: 32px;
-  margin: 4px;
-  border-radius: var(--dy-radius);
-}
+/* 详情底栏纯图标按钮：几何与各态由「控制条纯图标按钮」统一规则提供
+   （34×34、零 margin/padding；不再保留 32px + 4px margin 的局部尺寸） */
 
 .detail-bar-text {
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-body);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .detail-bar-time,
-/* 图集顺序位（K/N）：bar-controls 内、时间位旁 */
+/* 图集顺序位（K/N）：左侧 meta 单行、日期时间位旁 */
 .detail-bar-order {
   color: var(--dy-w-72);
   font-variant-numeric: tabular-nums;
@@ -2465,7 +2964,7 @@ body.batch-mode .work-media {
   color: var(--dy-primary);
 }
 
-/* meta 区窄窗伸缩：长昵称让位给作品 ID 链接与日期，避免溢出压到右侧操作区 */
+/* meta 区窄窗伸缩：长昵称让位给右侧日期，避免溢出压到分隔线与操作区 */
 .bar-meta .detail-bar-author {
   flex-shrink: 1;
   min-width: 0;
@@ -2473,34 +2972,18 @@ body.batch-mode .work-media {
   text-overflow: ellipsis;
 }
 
-/* 作品 awemeId 链接（替代原标题文案）：底栏 meta 区纯文本，新标签打开作品页。
-   无边框/无胶囊底；悬停转为主题红，明确提示可点击。
-   窄窗下允许收缩截断（min-width:0），避免顶开右侧日期与操作区 */
-.detail-bar-visit {
-  flex-shrink: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--dy-w-72);
-  font-size: var(--dy-fs-13);
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
+/* 作品页直达按钮（替代原标题式作品 ID）：bar-actions 首位（音量/循环组右、静音钮左），
+   纯图标无文本；点击区与悬浮态沿用 .bar-icon-btn，a 自身只清下划线 */
+.detail-visit-btn {
   text-decoration: none;
-  cursor: pointer;
-  transition: var(--dy-t-color);
 }
 
-.detail-bar-visit:hover {
-  color: var(--dy-primary);
-}
-
-/* meta 区右侧发布日期（createTime → utils.formatPublishDate）：.detail-bar-text 已有 flex-shrink:0。
-   margin-left:auto 将日期钉在 meta 区右端，中段空白归 bar-meta、点按无误触跳转 */
+/* meta 区发布日期（createTime → utils.formatPublishDate）：与时间/K/N、作者同处一条基线；
+   后文 bar-meta 规则统一控制间距，不再把日期钉到 meta 区右端 */
 .detail-bar-date {
   color: var(--dy-w-55);
-  padding: 0 4px;
-  margin-left: auto;
+  padding: 0;
+  margin-left: 0;
 }
 
 /* 作品序号：播放条最右端 */
@@ -2582,6 +3065,10 @@ body.batch-mode .work-media {
   align-items: center;
   justify-content: center;
   padding: 16px;
+  /* 弹窗层自己成为滚动容器：滚轮在设置体/导航触底后不再链到背景主网格或侧栏
+     （关注域等域的滚动位置不应被弹窗滚动带动）。 */
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .dialog-overlay.hidden {
@@ -2591,6 +3078,15 @@ body.batch-mode .work-media {
 /* 上层弹窗实例（pushDialog 动态创建）：遮罩浓度低于基层（0.7），父层保持隐约可见 */
 .dialog-overlay.layered {
   background: var(--dy-b-30);
+}
+
+/* 弹窗打开期间锁背景滚动（dialog.js 写 body.dialog-open）：遮罩内的滚动容器已用
+   overscroll-behavior: contain 拦住自身链条，这里再直接禁用背景滚动容器，防止滚轮锁存
+   仍命中主网格/侧栏。overflow:hidden 不重置 scrollTop，关闭后原位置原样恢复。 */
+body.dialog-open #mainGrid,
+body.dialog-open .sidebar-body,
+body.dialog-open .nav-rail-inner {
+  overflow: hidden;
 }
 
 .dy-dialog {
@@ -2605,45 +3101,54 @@ body.batch-mode .work-media {
 
 .dy-dialog-header {
   justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--dy-border);
-  font-size: var(--dy-fs-16);
+  /* 与顶栏同档：上下 8px + 32px 内容行 = 48px；左右保留 16px 与 body/footer 内容线对齐。
+     底边线用 inset 阴影不占布局（border 会把 48px 顶成 49px，同顶栏/作者头规则） */
+  min-height: var(--dy-bar-h);
+  padding: var(--dy-bar-pad);
+  box-shadow: inset 0 -1px 0 var(--dy-border);
+  font-size: var(--dy-fs-title);
   font-weight: 600;
   color: var(--dy-text);
 }
 
-.dy-dialog-close {
-  font-size: var(--dy-fs-18);
-  color: var(--dy-text-secondary);
-  padding: 4px;
-  border-radius: 50%;
-  width: var(--dy-avatar-size);
-  height: var(--dy-avatar-size);
-}
+/* 弹窗关闭钮：语义钩子，视觉一律走 .bar-icon-btn（34×34、24×24 SVG、同悬浮/按下态），
+   不再自带 28px 圆形底 + 18px 文本 ✕（2026-12-04 并入控制条按钮挡位） */
 
 .dy-dialog-body {
   padding: 12px 16px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   flex: 1;
   color: var(--dy-text);
 }
 
 .dy-dialog-footer {
-  padding: 10px 16px;
-  border-top: 1px solid var(--dy-border);
+  /* 与顶栏同档（2026-12-08 紧凑档）：上下 8px + 32px 内容行 = 48px；左右 16px 与 header/body 内容线对齐。
+     顶边线用 inset 阴影不占布局（border 会把 48px 顶成 49px，同顶栏/header/作者头规则） */
+  min-height: var(--dy-bar-h);
+  padding: var(--dy-bar-pad);
+  box-shadow: inset 0 1px 0 var(--dy-border);
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--dy-sp-8);
 }
 
-/* ===== 同步弹窗 ===== */
-.sync-line {
-  display: flex;
-  align-items: center;
-  gap: var(--dy-sp-12);
-  font-size: var(--dy-fs-14);
+/* footer 动作按钮统一占满控制条内容行（32px），与五区图标钮同档；
+   固定高度而非依赖字体 line-height，保证 8 + 36 + 8 严格等于 --dy-bar-h */
+.dy-dialog-footer .dy-btn {
+  height: var(--dy-bar-row);
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
+/* 无动作按钮的弹窗（进度/分组管理/工具/分组选择/设置载体）footer 不占位：
+   否则 min-height 会留出一条 52px 空条 */
+.dy-dialog-footer:empty {
+  display: none;
+}
+
+/* ===== 任务坞 ===== */
 .sync-summary {
   white-space: nowrap;
 }
@@ -2654,56 +3159,7 @@ body.batch-mode .work-media {
   white-space: nowrap;
 }
 
-/* ====== 全局 Tooltip（对齐抖音：深色浮层 + 小箭头） ====== */
-.dy-tooltip {
-  --tooltip-bg: rgba(20, 21, 29, 0.96);
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: 999998;
-  width: max-content;
-  max-width: min(280px, calc(100vw - 24px));
-  padding: 6px 9px;
-  border: 1px solid var(--dy-w-08);
-  border-radius: var(--dy-radius);
-  background: var(--tooltip-bg);
-  box-shadow: 0 6px 20px var(--dy-b-30);
-  color: var(--dy-c-white);
-  font-size: var(--dy-fs-12);
-  line-height: 1.45;
-  text-align: left;
-  overflow-wrap: anywhere;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(2px);
-  transition: opacity 0.12s ease, transform 0.12s ease;
-}
-
-.dy-tooltip.visible {
-  opacity: 1;
-  visibility: visible;
-  transform: translateY(0);
-}
-
-.dy-tooltip::after {
-  content: "";
-  position: absolute;
-  left: var(--tooltip-arrow-left, 50%);
-  bottom: -4px;
-  width: 8px;
-  height: 8px;
-  border-radius: 1px;
-  background: var(--tooltip-bg);
-  transform: translateX(-50%) rotate(45deg);
-}
-
-.dy-tooltip.below::after {
-  top: -4px;
-  bottom: auto;
-}
-
-/* ===== 全局 Toast（顶部居中堆叠；content 注入侧同为顶部单条非交互，见 docs/11） ===== */
+/* ===== 全局 Toast（顶部居中堆叠；content 注入侧同为顶部单条非交互，见 docs/07-options-ui.md） ===== */
 .toast-stack {
   position: fixed;
   top: 20px;
@@ -2729,15 +3185,10 @@ body.batch-mode .work-media {
   border-radius: var(--dy-r-6);
   background: var(--dy-b-80);
   color: var(--dy-c-white);
-  font-size: var(--dy-fs-13);
+  font-size: var(--dy-fs-body);
   line-height: 1.45;
   text-align: center;
   pointer-events: none;
-  animation: toastIn 0.22s var(--dy-ease-out) both;
-}
-
-.toast.hide {
-  animation: toastOut 0.2s ease both;
 }
 
 .toast-title {
@@ -2749,7 +3200,7 @@ body.batch-mode .work-media {
 .toast-desc {
   margin-top: 1px;
   color: var(--dy-w-55);
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-meta);
   line-height: 1.45;
   word-break: break-word;
 }
@@ -2792,13 +3243,13 @@ body.batch-mode .work-media {
 }
 
 .empty-state p {
-  font-size: var(--dy-fs-16);
+  font-size: var(--dy-fs-section);
   margin-bottom: 8px;
   color: var(--dy-text);
 }
 
 .empty-state .empty-hint {
-  font-size: var(--dy-font-size-sm);
+  font-size: var(--dy-fs-meta);
   color: var(--dy-text-muted);
 }
 
@@ -2809,13 +3260,13 @@ body.batch-mode .work-media {
 }
 
 .error-state p {
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-section);
   margin-bottom: 12px;
   color: var(--dy-text);
 }
 
 .error-state .error-hint {
-  font-size: var(--dy-font-size-sm);
+  font-size: var(--dy-fs-meta);
   color: var(--dy-text-muted);
   margin-bottom: 20px;
 }
@@ -2827,25 +3278,23 @@ body.batch-mode .work-media {
   margin-bottom: 16px;
 }
 
-/* 分组管理与导入行的文本输入同规格（38px/边框/圆角/内距）：一处声明。
-   min-width:0 对分组输入是 flex 项压缩下限放行（原为 auto），视觉无差异 */
-.group-mgmt-input input,
-.import-row .import-input {
+/* 分组管理的文本输入规格（38px/边框/圆角/内距）。工具弹窗已改为 .tool-field
+   （28px 无边框填充，见文件末尾「工具弹窗」段），不再与此共用 */
+.group-mgmt-input input {
   flex: 1;
   min-width: 0;
   height: 38px;
   border: 1px solid var(--dy-border);
   border-radius: var(--dy-radius);
   padding: 0 14px;
-  font-size: var(--dy-font-size-sm);
+  font-size: var(--dy-fs-body);
   outline: none;
   background: var(--dy-bg);
   color: var(--dy-text);
   transition: var(--dy-t-border);
 }
 
-.group-mgmt-input input:focus,
-.import-row .import-input:focus {
+.group-mgmt-input input:focus {
   border-color: var(--dy-primary);
 }
 
@@ -2871,7 +3320,7 @@ body.batch-mode .work-media {
 .group-list-item .drag-handle {
   cursor: grab;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-16);
+  font-size: var(--dy-fs-body);
   user-select: none;
   padding: 2px;
 }
@@ -2882,7 +3331,7 @@ body.batch-mode .work-media {
 
 .group-list-item .group-name {
   flex: 1;
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text);
   font-weight: 500;
 }
@@ -2898,16 +3347,17 @@ body.batch-mode .work-media {
   outline: none;
 }
 
-/* 分组管理行：条目区+操作按钮共用一个卡体（同一视觉单元，hover 整行高亮）；
-   stretch 让按钮与条目栏等高，overflow hidden 让按钮 hover 底色收进行圆角 */
+/* 分组管理行：条目区+操作按钮共用一个卡体（同一视觉单元，hover 整行高亮）。
+   操作钮为标准 dy-btn-sm（ghost/danger 全页同款外观），随 .flex-row 默认垂直居中、
+   不再 stretch 等高成大色块；颜色/底色/hover 全部走 dy-btn 自身规则，零行级照顾。
+   按钮改为独立盒后不再贴边，行加右侧内边距保持与条目栏左侧对称的留白 */
 .group-list-row {
   gap: var(--dy-sp-8);
-  align-items: stretch;
+  padding-right: var(--dy-sp-8);
   background: var(--dy-bg);
   border: 1px solid var(--dy-border);
   border-radius: var(--dy-radius);
   transition: var(--dy-t-bg);
-  overflow: hidden;
 }
 
 .group-list-row:hover {
@@ -2918,28 +3368,6 @@ body.batch-mode .work-media {
   flex: 1;
   gap: var(--dy-sp-8);
   padding: 8px 16px;
-}
-
-/* 行内操作按钮去独立底色/描边，与条目栏融为一体（hover 时轻高亮，不缩放）；
-   图标放大至与按钮高度匹配（svg 属性 14x14 被 CSS 覆盖） */
-.group-list-row .dy-btn {
-  border-color: transparent;
-  background: transparent;
-}
-
-.group-list-row .dy-btn svg {
-  width: 18px;
-  height: 18px;
-}
-
-/* 纯图标按钮：去掉 dy-btn .btn-icon 为「图标+文字」准备的 4px 右距，否则图标偏左 */
-.group-list-row .dy-btn .btn-icon {
-  margin-right: 0;
-}
-
-.group-list-row .dy-btn:hover {
-  background: var(--dy-w-08);
-  transform: none;
 }
 
 .group-list-row .group-actions {
@@ -2957,103 +3385,57 @@ body.batch-mode .work-media {
   background: var(--dy-surface-hover);
 }
 
-/* ===== 备份弹窗（五域导出/导入聚合） ===== */
-.io-dialog {
+/* ===== 数据管理表（设置弹窗「数据管理」页：行 = 「XX域」+ 导出/导入/重置三个文字动作，无表头；2026-12-01 按概念稿重构） ===== */
+.io-matrix {
+  display: block;
+}
+
+.io-row {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: var(--dy-sp-16);
+  grid-template-columns: minmax(0, 1fr) 56px 56px 56px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 15px;
 }
 
-.io-col {
-  display: flex;
-  flex-direction: column;
-  gap: var(--dy-sp-8);
+.io-row {
+  position: relative;
+  height: 42px;
 }
 
-.io-col-title {
-  font-size: var(--dy-font-size-sm);
-  color: var(--dy-text-secondary);
-  text-align: center;
+.io-row + .io-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 15px;
+  left: 15px;
+  height: 1px;
+  background: var(--dy-border);
 }
 
-.io-col-actions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--dy-sp-8);
+.io-name {
+  overflow: hidden;
+  font-size: var(--dy-fs-body);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.io-action {
+.io-row .io-action {
   width: 100%;
+  text-align: center;
 }
 
 /* ===== 杂项 ===== */
 .confirm-delete-msg {
   margin-bottom: 12px;
   line-height: 1.6;
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-body);
 }
 
-/* 工具弹窗：两行 [输入框][域入库按钮] + 一行 [说明][关注/候选校准按钮] + 两行 [说明][清理按钮（点赞/收藏、候选）] */
-.import-rows {
-  display: flex;
-  flex-direction: column;
-  gap: var(--dy-sp-12);
-}
-
-.import-row {
-  display: flex;
-  gap: var(--dy-sp-8);
-  align-items: center;
-}
-
-.import-calibrate-hint {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--dy-font-size-sm);
-  color: var(--dy-text-secondary);
-}
-
-/* 输入框规格与分组管理共用（见 .group-mgmt-input input 组合选择器） */
-.import-row .dy-btn {
-  white-space: nowrap;
-}
-
-/* 工具弹窗：底部 uid 反查区块与结果区 */
-.import-result {
-  display: flex;
-  align-items: center;
-  gap: var(--dy-sp-12);
-  padding: 10px 12px;
-  border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius);
-  background: var(--dy-bg);
-}
-
-.import-result.hidden {
-  display: none;
-}
-
-.import-result-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.import-result-link {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--dy-font-size-sm);
-  color: var(--dy-primary);
-  text-decoration: none;
-}
-
-.import-result-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--dy-sp-8);
-  flex-shrink: 0;
-}
+/* 工具弹窗的旧七行流水账样式（.import-rows / .import-row / .import-row-hint /
+   .import-result-info / .import-result-actions）已于 2026-12-09 退役，
+   改由文件末尾「工具弹窗 · Apple 风格重构」段的 .tool-* 承担；
+   .import-result / .import-result-link 两个类名保留（JS 查询钩子），样式见该段 */
 
 .spinner {
   display: inline-block;
@@ -3065,297 +3447,856 @@ body.batch-mode .work-media {
   animation: spin 0.6s linear infinite;
 }
 
-.sec-item {
-  display: flex;
-  align-items: center;
-  gap: var(--dy-sp-8);
-  padding: 4px 0;
-  font-size: var(--dy-fs-12);
-}
-
-.sec-label {
-  color: var(--dy-text-secondary);
-  min-width: 70px;
-  flex-shrink: 0;
-}
-
-.sec-value {
-  color: var(--dy-text);
-  flex: 1;
-  min-width: 0;
-  word-break: break-all;
-}
-
-.sec-truncate {
+/* ---- 状态页行（密钥 / 六类签名捕获可展开，Fetch、XHR Hook 静态） ---- */
+.status-state {
   overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: 360px;
+  color: var(--dy-text-muted);
+  font-size: var(--dy-fs-body);
   white-space: nowrap;
-  max-width: 400px;
+  text-overflow: ellipsis;
 }
 
-.sec-ok {
+.status-state.status-ok {
   color: var(--dy-c-success);
 }
 
-.sec-err {
+.status-state.status-err {
   color: var(--dy-c-brand-hover);
 }
 
-.sec-hint {
-  font-size: var(--dy-fs-11);
-  color: var(--dy-text-muted);
-  padding: 4px 8px;
-  margin-top: 2px;
-  margin-bottom: 2px;
-  background: var(--dy-surface-elevated);
-  border-radius: var(--dy-radius-sm);
-  line-height: 1.5;
+/* 面板内容：签名值 / 不可用或 Hook 说明；长值按面板宽度换行 */
+.status-detail {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
 }
 
-.sec-value.sec-expanded {
-  white-space: normal;
-  word-break: break-all;
+.status-detail[hidden] {
+  display: none;
+}
+
+.status-detail-val {
+  flex: 1;
+  min-width: 0;
+}
+
+.status-hint {
+  min-width: 0;
+  color: var(--dy-text-muted);
+  font-size: var(--dy-fs-meta);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* 状态页头部：指示三角 + 名称/提示占剩余宽度，提示可换行，状态不被挤压 */
+.status-head-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+/* 静态 Hook 行不展开，用隐藏三角占位保持标签与可展开行左对齐 */
+.status-caret-placeholder {
+  visibility: hidden;
+}
+
+.status-head .settings-row-label-group,
+.status-hook .settings-row-label-group {
+  flex: 1;
+}
+
+.status-head .settings-row-right,
+.status-hook .settings-row-right {
+  flex-shrink: 0;
+}
+
+/* 状态头部展开态对齐任务手风琴；不挂 .task-head，避免被任务手风琴委托二次接管
+   （三角旋转由 .disclosure-caret 的展开规则统一承担） */
+.status-head[aria-expanded="true"] {
+  background: var(--dy-w-04);
+}
+
+/* ====== 设置弹窗（平板式布局：左侧导航 + 右侧分页，2026-12-01 按 ui-settings-concept 重构） ======
+   弹窗框架 header/footer 对本弹窗隐藏（dialog.js chromeless 载体 .settings-dialog），壳层自带头
+   （视图标题/描述/关闭钮）与脚（提示/完成钮）；九视图同驻 settingsBody，切换只翻 hidden——
+   输入值与监听不重建。任务坞活跃时只锁 data-task-lock 锁键命中的行/任务字段
+   （API 请求参数、下载重试、导入/扫描分块、运行模式开关、当前任务的延迟/批次），其余设置仍可看可改 */
+
+/* chromeless 载体：940×720 平板窗口比例，body 让位给壳层。
+   overflow: hidden 必须保留：弹窗自身圆角不会裁剪子节点，左侧导航带自己的底色
+   （--dy-bg-panel）铺到边缘会盖住左上/左下圆角，而右侧内容区透明——不裁剪就只剩
+   右边是圆角（2026-12-02 修复） */
+.dy-dialog.settings-dialog {
+  width: min(940px, 100%);
   max-width: none;
+  height: min(720px, calc(100dvh - 32px));
+  max-height: none;
+  overflow: hidden;
 }
 
-.sec-clickable {
-  cursor: default;
+.dy-dialog.settings-dialog > .dy-dialog-header,
+.dy-dialog.settings-dialog > .dy-dialog-footer {
+  display: none;
 }
 
-.sec-expand-hint {
-  font-size: var(--dy-fs-11);
+.dy-dialog.settings-dialog .dy-dialog-body {
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+}
+
+.settings-shell {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 任务坞活跃时锁定的设置行/任务字段（按锁键命中）：不可交互并降透明度 */
+.settings-view[inert],
+[data-task-lock][inert] {
+  opacity: 0.45;
+}
+
+/* ---- 左侧导航 ---- */
+.settings-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--dy-bg-panel);
+  border-right: 1px solid var(--dy-border);
+}
+
+.settings-side-title {
+  padding: 16px 14px 12px;
+  font-size: var(--dy-fs-section);
+  font-weight: 600;
+}
+
+.settings-nav {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 8px 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 导航按「基础 / 高级 / 状态」三组分段：不设可见组标题，只靠组间留白区分（macOS 系统设置侧栏口径） */
+.settings-nav-group + .settings-nav-group {
+  margin-top: 14px;
+}
+
+.settings-nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 9px 0 8px;
+  border: none;
+  background: none;
+  border-radius: var(--dy-radius-sm);
+  color: var(--dy-text-secondary);
+  font-size: var(--dy-fs-body);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.settings-nav-item:hover {
+  background: var(--dy-surface-hover);
+  color: var(--dy-text);
+}
+
+/* 选中效果对齐左栏域按钮（.ds-slider 中性白灰滑块 + .ds-btn.active 纯白图标），无红色指示条 */
+.settings-nav-item[aria-current="page"] {
+  background: var(--dy-w-12);
+  color: var(--dy-c-white);
+}
+
+.settings-nav-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 每项前置单色线性图标：未选中时也保留可交互线索，颜色随条目文字走 */
+.settings-nav-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  opacity: 0.72;
+}
+
+.settings-nav-item:hover .settings-nav-icon {
+  opacity: 0.9;
+}
+
+.settings-nav-item[aria-current="page"] .settings-nav-icon {
+  opacity: 1;
+}
+
+.settings-nav-chev {
+  flex-shrink: 0;
   color: var(--dy-text-muted);
+  opacity: 0.7;
+}
+
+.settings-side-foot {
+  flex-shrink: 0;
+  padding: 8px 14px 12px;
+  color: var(--dy-text-muted);
+  font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
+  font-size: var(--dy-fs-footnote);
+}
+
+/* ---- 右侧主区 ---- */
+.settings-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.settings-main-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  /* 与顶栏/弹窗框架头同档：48px（含底边线，inset 阴影不占布局） */
+  height: var(--dy-bar-h);
+  /* 设置壳层头独立于五区：左 16px、右侧 12px（紧凑档收紧，仍不跟 --dy-bar-pad-x 联动） */
+  padding: 0 10px 0 14px;
+  box-shadow: inset 0 -1px 0 var(--dy-border);
+}
+
+.settings-head-text {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-head-title {
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--dy-text);
+  font-size: var(--dy-fs-title);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.settings-head-desc {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dy-text-secondary);
+  font-size: var(--dy-fs-meta);
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 菜单钮（窄屏抽屉入口）默认隐藏；关闭钮走框架 .dy-dialog-close 语义钩子 +
+   .bar-icon-btn 视觉（34×34、24×24 SVG，与顶栏同档），仅补「推到头部最右缘」定位 */
+.settings-menu {
+  display: none;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: none;
+  background: none;
+  border-radius: var(--dy-radius-sm);
+  color: var(--dy-text-muted);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.settings-menu:hover {
+  background: var(--dy-surface-hover);
+  color: var(--dy-text);
+}
+
+.settings-close {
   flex-shrink: 0;
   margin-left: auto;
 }
 
-.sec-copy-btn {
-  font-size: var(--dy-fs-11);
-  color: var(--dy-text-muted);
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 0 4px;
-  flex-shrink: 0;
-  line-height: 1;
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 22px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-.sec-copy-btn:hover {
+/* ---- 分区与卡片 ---- */
+.settings-section {
+  margin-bottom: 16px;
+}
+
+.settings-section:last-child {
+  margin-bottom: 4px;
+}
+
+.settings-sec-title {
+  margin: 0 2px 7px;
+  color: var(--dy-text-secondary);
+  font-size: var(--dy-fs-section);
+  letter-spacing: 0.02em;
+}
+
+.settings-card {
+  overflow: hidden;
+  border: 1px solid var(--dy-border);
+  border-radius: var(--dy-radius-lg);
+  background: var(--dy-surface);
+}
+
+.settings-card > .settings-row + .settings-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 15px;
+  left: 15px;
+  height: 1px;
+  background: var(--dy-border);
+}
+
+/* 凭据缓存：卡首「刷新全部」行与首个缓存行之间的分隔线 */
+.settings-card > .cache-refresh-row + .task-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 15px;
+  left: 15px;
+  height: 1px;
+  background: var(--dy-border);
+}
+
+/* ---- 行 ---- */
+.settings-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  padding: 0 15px;
+  text-align: left;
+}
+
+.settings-row-btn {
+  width: 100%;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.settings-row-btn:hover {
+  background: var(--dy-surface-hover);
+}
+
+.settings-row-label {
+  flex-shrink: 0;
+  color: var(--dy-text);
+  font-size: var(--dy-fs-body);
+}
+
+.settings-row-label-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-row-sub {
+  color: var(--dy-text-muted);
+  font-size: var(--dy-fs-meta);
+  line-height: 1.4;
+}
+
+.settings-row-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-row-value {
+  overflow: hidden;
+  color: var(--dy-text-muted);
+  font-size: var(--dy-fs-body);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ---- 行内控件 ---- */
+.settings-num {
+  flex: 0 0 auto;
+  width: 72px;
+  height: 28px;
+  padding: 0 7px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-num.sm {
+  width: 64px;
+}
+
+/* 性能页数值不设上限，允许更大数值，单独放宽输入框 */
+.performance-input.settings-num {
+  width: 88px;
+}
+
+/* 列表型性能输入（视频重试间隔）：逗号分隔，左对齐并放宽 */
+.performance-input.settings-num-wide {
+  width: 168px;
+  text-align: left;
+}
+
+.settings-text-input {
+  flex: 0 1 320px;
+  width: 320px;
+  min-width: 140px;
+  height: 30px;
+}
+
+.settings-unit {
+  flex-shrink: 0;
+  min-width: 16px;
+  color: var(--dy-text-muted);
+  font-size: var(--dy-fs-footnote);
+}
+
+.settings-pair {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.settings-dash {
+  color: var(--dy-text-muted);
+  font-size: var(--dy-fs-footnote);
+}
+
+/* 行内迷你按钮（缓存复制、数据管理 导出/导入/重置、缓存顶部刷新）：与 .dy-btn 同族的描边填充，
+   保证可感知的按钮形态，尺寸按行内紧凑档收缩 */
+.settings-link {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--dy-border);
+  border-radius: var(--dy-radius-sm);
+  background: var(--dy-w-04);
+  color: var(--dy-text);
+  font-size: var(--dy-fs-body);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.settings-link:hover {
+  background: var(--dy-w-08);
+  color: var(--dy-c-white);
+  border-color: var(--dy-border-light);
+}
+
+.settings-link.danger {
+  color: var(--dy-c-brand-hover);
+}
+
+.settings-link.danger:hover {
+  background: var(--dy-brand-16);
+  color: var(--dy-c-brand-hover);
+  border-color: var(--dy-brand-30);
+}
+
+/* 同域任务运行中被禁用的备份动作 */
+.settings-link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-link:disabled:hover {
+  background: var(--dy-w-04);
+  border-color: var(--dy-border);
   color: var(--dy-text);
 }
 
-/* ====== 菜单分隔线（功能区分隔；底部留白由 .menu-spacer 压底） ====== */
-.menu-divider {
+/* 独立模式开关（label 内透明 checkbox + 纯 CSS 滑轨） */
+.settings-switch {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 36px;
+  height: 22px;
+  cursor: pointer;
+}
+
+.settings-switch input {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.settings-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--dy-r-pill);
+  background: var(--dy-w-12);
+  transition: background 0.16s;
+}
+
+.settings-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--dy-c-white);
+  transition: transform 0.16s;
+}
+
+.settings-switch input:checked ~ .settings-switch-track {
+  background: var(--dy-primary);
+}
+
+.settings-switch input:checked ~ .settings-switch-knob {
+  transform: translateX(14px);
+}
+
+.settings-switch input:focus-visible ~ .settings-switch-track {
+  outline: 2px solid var(--dy-w-35);
+  outline-offset: 2px;
+}
+
+/* ---- 任务调度手风琴 ---- */
+.task-item {
+  position: relative;
+  scroll-margin: 12px 0;
+}
+
+.settings-card > .task-item + .task-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 15px;
+  left: 15px;
   height: 1px;
   background: var(--dy-border);
-  margin: 0 8px 4px;
 }
 
-/* ====== 设置面板 ====== */
-.settings-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--dy-sp-20);
-  min-width: 440px;
-  padding: 4px 0;
+.task-head[aria-expanded="true"] {
+  background: var(--dy-w-04);
 }
 
-/* 任务运行中已打开的设置面板整体 inert（关闭按钮在面板外，仍可退出） */
-.settings-panel[inert] {
-  opacity: 0.45;
+.task-head[aria-expanded="true"] .task-summary {
+  display: none;
 }
 
-.settings-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--dy-sp-10);
-  background: var(--dy-surface);
-  border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius);
-  padding: 16px;
+.task-chev {
+  flex-shrink: 0;
+  color: var(--dy-text-muted);
+  transition: transform 0.16s ease;
 }
 
-.settings-section-title {
-  font-size: var(--dy-fs-13);
-  font-weight: 600;
-  color: var(--dy-text-secondary);
-  margin: 0;
-  padding: 0;
-  text-transform: uppercase;
-  letter-spacing: 1px;
-  cursor: pointer;
-  user-select: none;
+.task-head[aria-expanded="true"] .task-chev {
+  transform: rotate(90deg);
+}
+
+.task-panel {
+  position: relative;
+  padding: 5px 15px 9px;
+}
+
+.task-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 15px;
+  left: 15px;
+  height: 1px;
+  background: var(--dy-border);
+}
+
+.task-field {
   display: flex;
   align-items: center;
-  gap: var(--dy-sp-8);
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
 }
 
-.cookie-copy-all-btn {
-  font-size: var(--dy-fs-11);
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: 0;
-  padding: 2px 8px;
-  background: var(--dy-surface);
-  border: 1px solid var(--dy-border-light);
-  border-radius: var(--dy-radius-sm);
-  color: var(--dy-text-muted);
-  cursor: pointer;
+.task-field-label {
   flex-shrink: 0;
+  color: var(--dy-text-secondary);
+  font-size: var(--dy-fs-meta);
+}
+
+/* ---- 展开器指示三角（Tab 模式状态行 / 独立模式凭据缓存行共用）----
+   纯 CSS 绘制，不依赖图标雪碧；展开时顺时针转 90° 指向下方 */
+.disclosure-caret {
+  flex-shrink: 0;
+  width: 0;
+  height: 0;
+  border-top: 4.5px solid transparent;
+  border-bottom: 4.5px solid transparent;
+  border-left: 5.5px solid var(--dy-text-muted);
+  transition: transform 0.16s ease, border-left-color 0.12s;
+}
+
+.cache-head:hover .disclosure-caret,
+.status-head:hover .disclosure-caret {
+  border-left-color: var(--dy-text);
+}
+
+.cache-head[aria-expanded="true"] .disclosure-caret,
+.status-head[aria-expanded="true"] .disclosure-caret {
+  transform: rotate(90deg);
+}
+
+/* ---- 凭据缓存展开行（独立模式页）：头部整块可点，右侧缓存时间 + 复制常驻，
+        刷新统一走卡首「刷新全部」，面板放全文；时间按项各显各的 ---- */
+.cache-row {
+  gap: 8px;
+  transition: background 0.12s;
+}
+
+.cache-row:hover {
+  background: var(--dy-surface-hover);
+}
+
+.cache-row.expanded {
+  background: var(--dy-w-04);
+}
+
+.cache-head {
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cache-head:focus-visible {
+  outline: 2px solid var(--dy-w-35);
+  outline-offset: -2px;
+  border-radius: var(--dy-radius-sm);
+}
+
+.cache-head-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+/* 窄窗兜底：时间列常驻后标签仍可省略号收缩，长键名（x-secsdk-csrf-token）不撑破行 */
+.cache-head-main .settings-row-label {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cache-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 每项缓存的获取时间（原卡首统一取最早一项已废弃） */
+.cache-time {
+  flex-shrink: 0;
+  color: var(--dy-text-muted);
+  font-size: var(--dy-fs-meta);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.cookie-copy-all-btn:hover {
+.cache-panel {
+  padding-bottom: 10px;
+}
+
+/* 全文块：等宽、按宽度换行、超高滚动，可整段选中 */
+.cache-full {
+  max-height: min(320px, 40vh);
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--dy-border);
+  border-radius: var(--dy-radius-sm);
+  background: var(--dy-c-bg-1);
   color: var(--dy-text);
-  border-color: var(--dy-border);
+  font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
+  font-size: var(--dy-fs-meta);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
-.section-body {
-  display: grid;
-  grid-template-rows: 1fr;
-}
-
-.section-body-inner {
-  overflow: hidden;
-  min-height: 0;
-}
-
+/* ---- 提示 ---- */
 .settings-hint {
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-meta);
   color: var(--dy-text-muted);
   margin: 0;
   line-height: 1.5;
 }
 
-/* Cookie 状态 */
-.cookie-status {
-  font-size: var(--dy-fs-12);
-  display: flex;
-  align-items: center;
-  gap: var(--dy-sp-8);
-  padding: 4px 0;
-  color: var(--dy-text);
+.settings-foot {
+  margin: 5px 2px 0;
+  color: var(--dy-text-muted);
+  font-size: var(--dy-fs-meta);
+  line-height: 1.55;
 }
 
-
-
-.kv-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 2px 0;
-  gap: var(--dy-sp-8);
-}
-#settingsConfigSection .kv-row {
-  gap: 10px 14px;
-}
-
-.cookie-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-  border: 1px solid var(--dy-border-light);
-  border-radius: var(--dy-radius);
-  font-size: var(--dy-fs-12);
-}
-
-/* 无表头：键列宽度由 colgroup 锚定 */
-.cookie-key-col {
-  width: 180px;
-}
-
-.cookie-table td {
-  padding: 5px 8px;
-  vertical-align: middle;
-  border-bottom: 1px solid var(--dy-border-light);
-}
-
-.cookie-table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.cookie-table tbody tr:nth-child(even) td {
-  background: var(--dy-surface);
-}
-
-.cookie-key {
-  color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-12);
-  white-space: nowrap;
+/* 弹窗脚部提示：单行省略 */
+.settings-main-foot .settings-hint {
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
+  font-size: var(--dy-fs-caption);
+}
+
+/* ---- 弹窗脚部 ---- */
+.settings-main-foot {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 48px;
+  padding: 0 16px 0 22px;
+  border-top: 1px solid var(--dy-border);
+}
+
+.settings-done {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 13px;
+  font-size: var(--dy-fs-meta);
+  border-radius: var(--dy-radius-sm);
+}
+
+/* 数字输入去 spinner（原 #settingsConfigSection 域规则换壳层作用域） */
+.settings-shell input[type="number"]::-webkit-inner-spin-button,
+.settings-shell input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* ---- 窄屏（≤760px）：单列 + 抽屉导航 ---- */
+@media (max-width: 760px) {
+  .settings-shell {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-side {
+    position: absolute;
+    z-index: 20;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 216px;
+    border-right: 1px solid var(--dy-border);
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.36);
+    transform: translateX(-102%);
+    transition: transform 0.2s ease;
+  }
+
+  .settings-shell.nav-open .settings-side {
+    transform: none;
+  }
+
+  .settings-shell.nav-open::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    background: rgba(0, 0, 0, 0.5);
+  }
+
+  .settings-menu {
+    display: grid;
+  }
+
+  .settings-head-desc {
+    font-size: var(--dy-fs-meta);
+  }
+
+  .settings-body {
+    padding: 15px 14px 18px;
+  }
+
+  .settings-main-foot {
+    padding: 0 12px;
+  }
+
+  .settings-text-input {
+    flex-basis: 200px;
+    width: 200px;
+  }
 }
 
 .cookie-val {
   font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
-  font-size: var(--dy-fs-11);
+  font-size: var(--dy-fs-meta);
   color: var(--dy-text);
   background: var(--dy-surface);
   padding: 2px 8px;
   border-radius: var(--dy-radius-sm);
-  overflow-x: auto;
-  white-space: nowrap;
+  /* 长值（签名、userAgent 等）按面板宽度换行，不强制单行出横向滚动条 */
+  white-space: normal;
+  overflow-wrap: anywhere;
   display: block;
   min-width: 0;
 }
 
 
 
-/* 独立模式开关（原生 checkbox 外观化，纯 CSS 表达 two-state，无滑块测量） */
-.settings-mode-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--dy-sp-12);
-  font-size: var(--dy-fs-13);
-  color: var(--dy-text);
-  padding: 4px 0;
-}
-
-.mode-toggle {
-  appearance: none;
-  -webkit-appearance: none;
-  flex-shrink: 0;
-  width: 38px;
-  height: 22px;
-  margin: 0;
-  border: none;
-  border-radius: var(--dy-r-pill);
-  cursor: pointer;
-  background-color: var(--dy-w-12);
-  background-image: radial-gradient(circle, var(--dy-w-72) 0 8.5px, transparent 9px);
-  background-repeat: no-repeat;
-  background-position: 2px center;
-  background-size: 18px 18px;
-  transition: background-color 0.2s, background-position 0.2s;
-}
-
-.mode-toggle:checked {
-  background-color: var(--dy-w-35);
-  background-image: radial-gradient(circle, var(--dy-c-white) 0 8.5px, transparent 9px);
-  background-position: 18px center;
-}
-
-.mode-toggle:focus-visible {
-  outline: 2px solid var(--dy-w-35);
-  outline-offset: 2px;
-}
-
-/* 浏览器特征 */
-.bf-item {
-  gap: var(--dy-sp-8);
-}
-
+/* 输入框规格与顶栏回顾控件共用（.review-config-item） */
 .bf-label {
   color: var(--dy-text-secondary);
   white-space: nowrap;
   min-width: 100px;
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-body);
 }
 
 .bf-input {
   font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-body);
   flex: 1;
   padding: 6px 8px;
   border: 1px solid var(--dy-border);
@@ -3375,63 +4316,8 @@ body.batch-mode .work-media {
   border-color: var(--dy-danger);
 }
 
-#settingsConfigSection input[type="number"] {
-  -moz-appearance: textfield;
-}
-#settingsConfigSection input[type="number"]::-webkit-inner-spin-button,
-#settingsConfigSection input[type="number"]::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
-/* ====== 缓存管理（独立模式区块内） ====== */
-.cache-item {
-  display: flex;
-  align-items: center;
-  padding: 4px 0;
-  gap: var(--dy-sp-8);
-  font-size: var(--dy-fs-12);
-}
-
-.cache-label {
-  color: var(--dy-text-secondary);
-  min-width: 62px;
-  flex-shrink: 0;
-}
-
-.cache-time {
-  flex: 1;
-  min-width: 0;
-  color: var(--dy-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cache-refresh-btn {
-  font-size: var(--dy-fs-11);
-  padding: 3px 10px;
-  background: var(--dy-surface);
-  border: 1px solid var(--dy-border-light);
-  border-radius: var(--dy-radius-sm);
-  color: var(--dy-text-secondary);
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: all var(--dy-transition);
-}
-
-.cache-refresh-btn:hover {
-  color: var(--dy-text);
-  border-color: var(--dy-border);
-  background: var(--dy-surface-elevated);
-}
-
-.cache-refresh-btn:active {
-  transform: scale(0.97);
-}
-
-.cache-refresh-btn.loading {
+/* 缓存顶部刷新按钮：进行中禁用重复点击；外观由 .settings-link 承担 */
+.cache-refresh-all-btn.loading {
   opacity: 0.6;
   pointer-events: none;
 }
@@ -3477,7 +4363,7 @@ body.batch-mode .work-media {
   border: none;
   outline: none;
   color: var(--dy-text);
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-body);
 }
 
 #searchInput::placeholder {
@@ -3508,7 +4394,7 @@ body.batch-mode .work-media {
   border-radius: var(--dy-radius);
   background: transparent;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-13);
+  font-size: var(--dy-fs-body);
   cursor: pointer;
   padding: 0;
   transition: var(--dy-t-bg-color);
@@ -3528,7 +4414,7 @@ body.batch-mode .work-media {
 /* 搜索应用后的结果数（关键词经显式搜索后更新；其余筛选随变更刷新） */
 .sb-count {
   flex-shrink: 0;
-  font-size: var(--dy-font-size-sm);
+  font-size: var(--dy-fs-caption);
   color: var(--dy-text-secondary);
   white-space: nowrap;
 }
@@ -3541,7 +4427,7 @@ body.batch-mode .work-media {
   justify-content: space-between;
   gap: var(--dy-sp-6);
   padding: 5px 10px;
-  font-size: var(--dy-font-size-sm);
+  font-size: var(--dy-fs-body);
   border-radius: var(--dy-radius);
   background: var(--dy-w-08);
   color: var(--dy-text);
@@ -3564,7 +4450,7 @@ body.batch-mode .work-media {
 
 .sb-scope-arrow {
   flex-shrink: 0;
-  font-size: var(--dy-fs-14);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text-secondary);
   line-height: 1;
 }
@@ -3599,7 +4485,7 @@ body.batch-mode .work-media {
   border: none;
   background: transparent;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-font-size-sm);
+  font-size: var(--dy-fs-body);
   border-radius: var(--dy-radius-sm);
   cursor: pointer;
   white-space: nowrap;
@@ -3625,7 +4511,7 @@ body.batch-mode .work-media {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 6px 18px;
-  font-size: var(--dy-fs-13);
+  font-size: var(--dy-fs-body);
   line-height: 1.9;
 }
 .shortcut-help kbd {
@@ -3638,7 +4524,7 @@ body.batch-mode .work-media {
   background: var(--dy-surface-hover);
   color: var(--dy-text);
   font-family: inherit;
-  font-size: var(--dy-fs-12);
+  font-size: var(--dy-fs-meta);
   text-align: center;
   white-space: nowrap;
 }
@@ -3663,7 +4549,7 @@ body.batch-mode .work-media {
 }
 
 /* ===== 回顾域（真实域：卡片网格 + 搜索） ===== */
-/* 回顾域无顶栏动作按钮：来源域/抽取数量在设置弹窗配置，随机入口并入右侧导航轨「同步」按钮 */
+/* 回顾域无顶栏动作按钮：来源域/抽取数量/抽样入口均在回顾配置组内（随机替换/随机增加） */
 
 /* 回顾域作者批次复用作者卡布局（作品批次走默认作品网格） */
 
@@ -3671,84 +4557,138 @@ body.batch-mode .work-media {
 /* 层级 150：低于详情（200）与弹窗（1000），高于网格/批量条（90）；不参与 Esc 层级 */
 .task-dock {
   position: fixed;
-  right: 64px;
+  /* 导航轨已移到左侧：坞贴右缘只留 16px 间距（原 64 = 右侧 48px 导航轨 + 16） */
+  right: 16px;
   bottom: 16px;
   z-index: 150;
   width: 380px;
   max-width: calc(100vw - 96px);
-  padding: 12px;
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--dy-w-12);
   border-radius: var(--dy-r-12);
   background: var(--dy-surface-elevated);
   box-shadow: var(--dy-sh-lg), inset 0 1px 0 var(--dy-w-08);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  overflow: hidden;
 }
+/* 显隐即时切换（无过渡动画）：hidden 直接 display:none */
 .task-dock.hidden {
   display: none;
 }
 /* 坞固定在右下角，不随批量条出现而移动。宽窗下批量条保持原居中布局（两者
    本来就不相交）；仅当居中会与坞相撞的窄窗，才把批量条贴到坞左侧
-   （right = 64 坞右边距 + 380 坞宽 + 12 间距）。body.task-dock-open 由 TaskDock 维护。 */
+   （right = 16 坞右边距 + 380 坞宽 + 12 间距）。body.task-dock-open 由 TaskDock 维护。 */
 @media (max-width: 1500px) {
   body.task-dock-open .batch-bar {
     left: auto;
-    right: 456px;
+    right: 408px;
     transform: none;
     max-width: calc(100vw - 468px);
   }
 }
 .task-dock-head {
+  display: flex;
   align-items: center;
   gap: var(--dy-sp-8);
-  padding: 0 var(--dy-sp-2);
+  padding: 10px var(--dy-sp-12) 9px;
 }
-.task-dock-dot {
-  width: 8px;
-  height: 8px;
+.task-dock-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--dy-fs-body);
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: var(--dy-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 单任务：坞头即任务名 + 状态词；多任务：状态词下沉到各行，坞头只留任务点阵 */
+.task-dock-status {
+  display: none;
+  flex: none;
+  margin-left: 0;
+}
+.task-dock.single .task-dock-status {
+  display: inline-flex;
+  align-items: center;
+}
+.task-dock-status .sync-status-main {
+  font-size: var(--dy-fs-caption);
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: var(--dy-text-secondary);
+}
+.task-dock-status .sync-status-suffix {
+  font-size: var(--dy-fs-caption);
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: var(--dy-text-secondary);
+}
+.task-dock-status[data-status="running"] .sync-status-main {
+  color: var(--dy-c-purple);
+}
+.task-dock-status[data-status="queued"] .sync-status-main {
+  color: var(--dy-c-warning);
+}
+.task-dock-status[data-status="done"] .sync-status-main,
+.task-dock-status[data-status="partial"] .sync-status-main {
+  color: var(--dy-c-success);
+}
+.task-dock-status[data-status="failed"] .sync-status-main {
+  color: var(--dy-c-brand-hover);
+}
+.task-dock-pips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.task-dock.single .task-dock-pips {
+  display: none;
+}
+/* 任务点阵：一任务一颗，颜色即该任务状态；超过 8 条折叠为 +N */
+.task-dock-pip {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--dy-text-muted);
   flex: none;
 }
-.task-dock[data-status="running"] .task-dock-dot {
-  background: var(--dy-primary);
-  animation: taskDockPulse 1.8s var(--dy-ease-out) infinite;
+.task-dock-pip[data-status="running"] {
+  background: var(--dy-c-purple);
+  animation: taskDockPipPulse 1.8s var(--dy-ease-out) infinite;
 }
-@keyframes taskDockPulse {
+.task-dock-pip[data-status="queued"] {
+  background: var(--dy-c-warning);
+}
+.task-dock-pip[data-status="done"],
+.task-dock-pip[data-status="partial"] {
+  background: var(--dy-c-success);
+}
+.task-dock-pip[data-status="failed"] {
+  background: var(--dy-c-danger);
+}
+.task-dock-pip-more {
+  margin-left: 2px;
+  font-size: var(--dy-fs-caption);
+  color: var(--dy-text-secondary);
+}
+@keyframes taskDockPipPulse {
   0% {
-    box-shadow: 0 0 0 0 var(--dy-brand-30);
+    box-shadow: 0 0 0 0 var(--dy-purple-30);
   }
   70%,
   100% {
-    box-shadow: 0 0 0 7px transparent;
+    box-shadow: 0 0 0 4px transparent;
   }
-}
-.task-dock[data-status="done"] .task-dock-dot {
-  background: var(--dy-c-success);
-}
-.task-dock[data-status="cancelled"] .task-dock-dot {
-  background: var(--dy-text-muted);
-}
-.task-dock[data-status="failed"] .task-dock-dot {
-  background: var(--dy-c-brand-hover);
-}
-.task-dock-title {
-  font-size: var(--dy-fs-14);
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  color: var(--dy-text);
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .task-dock-toggle {
   flex: none;
   width: 22px;
   height: 22px;
-  margin-left: var(--dy-sp-2);
+  margin-left: auto;
   border-radius: var(--dy-r-6);
   color: var(--dy-text-secondary);
 }
@@ -3760,58 +4700,2795 @@ body.batch-mode .work-media {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: transform var(--dy-t-250);
-}
-.task-dock.collapsed .task-dock-toggle svg {
-  transform: rotate(180deg);
 }
 .task-dock-body {
   display: flex;
   flex-direction: column;
-  gap: var(--dy-sp-10);
+  min-height: 0;
+  padding-bottom: 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-.task-dock.collapsed .task-dock-body {
-  display: none;
-}
+/* 无区块：任务块不铺底、不描边、不圆角，块与块之间只用一条全宽分割线区分 */
 .task-dock-item {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--dy-sp-8);
+  min-width: 0;
+  padding: 9px var(--dy-sp-12) 8px;
 }
 .task-dock-item + .task-dock-item {
-  padding-top: var(--dy-sp-10);
   border-top: 1px solid var(--dy-w-08);
 }
-/* 内容行直接复用同步弹窗的 .sync-line（14px / 12px gap），
-   坞内只补换行，保证与「同步关注」弹窗同一套排版 */
-.task-dock-line {
-  flex-wrap: wrap;
-  row-gap: var(--dy-sp-4);
-}
-/* 状态徽标驻留动作行首位：左对齐（margin-right:auto 吸收右侧自由空间），
-   动作按钮保持 flex-end 右聚；沿用 14px 口径与超长截断 */
-.task-dock-actions .sync-status {
-  margin-left: 0;
-  margin-right: auto;
-  font-size: var(--dy-fs-14);
+/* 多任务：行首为「任务名 + 状态词 + 右侧计数」；单任务整行让给摘要（计数并入摘要行） */
+.task-dock-item-head {
+  display: none;
+  align-items: center;
+  gap: var(--dy-sp-8);
   min-width: 0;
+}
+.task-dock.multi .task-dock-item-head {
+  display: flex;
+}
+.task-dock-item-label {
+  min-width: 0;
+  font-size: var(--dy-fs-body);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dy-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 状态词：小号大写、宽字距；颜色只随状态（紫 / 琥珀 / 绿 / 红 / 次级灰） */
+.task-dock-item-status {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: 0;
+}
+.task-dock-item-status .sync-status-main {
+  font-size: var(--dy-fs-caption);
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: var(--dy-text-secondary);
+}
+.task-dock-item-status .sync-status-suffix {
+  font-size: var(--dy-fs-caption);
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: var(--dy-text-secondary);
+}
+.task-dock-item[data-status="running"] .task-dock-item-status .sync-status-main {
+  color: var(--dy-c-purple);
+}
+.task-dock-item[data-status="queued"] .task-dock-item-status .sync-status-main {
+  color: var(--dy-c-warning);
+}
+.task-dock-item[data-status="done"] .task-dock-item-status .sync-status-main,
+.task-dock-item[data-status="partial"] .task-dock-item-status .sync-status-main {
+  color: var(--dy-c-success);
+}
+.task-dock-item[data-status="failed"] .task-dock-item-status .sync-status-main {
+  color: var(--dy-c-brand-hover);
+}
+.task-dock-item-head .sync-count {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--dy-fs-body);
+  line-height: 1.35;
+  letter-spacing: 0.2px;
+  color: var(--dy-text);
+}
+/* 摘要独立一行；动作再单独一行右对齐——文本不再和按钮挤在同一行 */
+.task-dock-sub {
+  margin-top: 3px;
+  min-width: 0;
+}
+.task-dock-sub .sync-summary {
+  display: block;
+  font-size: var(--dy-fs-body);
+  line-height: 1.5;
+  color: var(--dy-text);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 失败原因可能较长：允许换行，不截断错误信息 */
+.task-dock-item[data-status="failed"] .task-dock-sub .sync-summary {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .task-dock-actions {
-  gap: var(--dy-sp-6);
+  align-items: center;
+  gap: var(--dy-sp-2);
   justify-content: flex-end;
+  margin-top: 5px;
 }
 .task-dock-actions:empty {
   display: none;
 }
 .task-dock-actions .task-dock-external {
   margin-right: auto;
-  font-size: var(--dy-fs-12);
-  color: var(--dy-c-text-2);
+  font-size: var(--dy-fs-meta);
+  color: var(--dy-text-secondary);
 }
+/* 文字动作：无底无框，文字沿用全局正文色（白），悬停加浅底；红只留给失败态与悬停中的销毁动作 */
 .task-dock-actions .dy-btn {
-  padding: 4px var(--dy-sp-10);
+  padding: 3px 9px;
+  border: 1px solid var(--dy-w-12);
   border-radius: var(--dy-r-6);
-  font-size: var(--dy-fs-12);
+  background: var(--dy-w-08);
+  box-shadow: none;
+  font-size: var(--dy-fs-body);
+  color: var(--dy-text);
+}
+.task-dock-actions .dy-btn:hover {
+  background: var(--dy-w-12);
+  border-color: var(--dy-w-20);
+  color: var(--dy-text);
+  transform: none;
+}
+.task-dock-actions .dy-btn.dy-btn-danger {
+  color: var(--dy-text);
+}
+.task-dock-actions .dy-btn.dy-btn-danger:hover {
+  background: var(--dy-danger-16);
+  border-color: var(--dy-w-20);
+  color: var(--dy-c-brand-hover);
+}
+
+/* ===== 静态双态/三态图标（2026-12-01 退役 config.icons + innerHTML 切换） =====
+   图标 SVG 恒驻按钮内，JS 只翻状态类（.playing/.muted/.all-selected）与 data-loop 属性，
+   显隐规则按红线 10 成对声明。svg.ic-* 复合选择器压过 .icon-btn svg 的 display:block */
+.icon-btn svg.ic-pause,
+.icon-btn svg.ic-mute,
+.icon-btn svg.ic-loop-single,
+.icon-btn svg.ic-loop-group,
+.batch-bar-btn svg.ic-select-clear,
+.work-checkbox svg,
+.following-checkbox svg {
+  display: none;
+}
+/* 播放/暂停：.playing = 播放中（显示暂停图标） */
+.icon-btn.playing svg.ic-play {
+  display: none;
+}
+.icon-btn.playing svg.ic-pause {
+  display: block;
+}
+/* 静音/取消静音：.muted = 已静音（显示斜线喇叭） */
+.icon-btn.muted svg.ic-unmute {
+  display: none;
+}
+.icon-btn.muted svg.ic-mute {
+  display: block;
+}
+/* 循环三态：默认（无 data-loop / off）显示不循环图标，data-loop 指向谁显示谁 */
+.icon-btn svg.ic-loop-off {
+  display: block;
+}
+#detailLoopBtn[data-loop="single"] svg.ic-loop-off,
+#detailLoopBtn[data-loop="group"] svg.ic-loop-off {
+  display: none;
+}
+#detailLoopBtn[data-loop="single"] svg.ic-loop-single {
+  display: block;
+}
+#detailLoopBtn[data-loop="group"] svg.ic-loop-group {
+  display: block;
+}
+/* 批量全选双态：.all-selected = 已全选（显示实心勾选框） */
+#btnBatchSelectAll.all-selected svg.ic-select-all {
+  display: none;
+}
+#btnBatchSelectAll.all-selected svg.ic-select-clear {
+  display: block;
+}
+/* 勾选框勾选图标：随 .checked 翻转（fill=currentColor，勾选态白色由 .checked 的 color 提供） */
+.work-checkbox.checked svg,
+.following-checkbox.checked svg {
+  display: block;
+}
+
+/* ============================================================
+   Apple 主题层（2026-12-05）
+   基座仍是上面的结构与几何；本层只做「皮肤 + 局部几何」覆盖：
+   - 浅色为设计基准，深色由 :root[data-theme="dark"] 翻转 L1
+   - 材质（backdrop-filter）只用于弹窗与浮动层，卡片/顶栏/网格一律不用
+   - 悬停不再缩放/位移，层级靠底色、发丝线与浅投影
+   ============================================================ */
+
+/* ---------- 基础 ---------- */
+html {
+  /* 原生滚动条收细，接近 macOS overlay 观感；scrollbar-gutter 仍由各滚动区自持 */
+  scrollbar-width: thin;
+}
+
+::selection {
+  background: var(--ui-accent-soft);
+}
+
+/* ---------- 顶栏 ---------- */
+#topBar {
+  min-height: var(--ui-bar-h);
+  background: var(--ui-bg-toolbar);
+  padding: var(--ui-bar-pad) var(--ui-bar-pad-x);
+  gap: 8px;
+  box-shadow: inset 0 -1px 0 var(--ui-separator);
+}
+
+.domain-crumb .crumb-domain {
+  font-size: var(--dy-fs-section);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* 搜索框：macOS 搜索场（填充底、无描边、圆角 9、放大镜在左、清除在右） */
+.sb-field {
+  height: var(--ui-ctl-h-lg);
+  padding: 0 6px 0 8px;
+  gap: 2px;
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-fill-1);
+  transition: background var(--dy-transition), box-shadow var(--dy-transition);
+}
+
+.sb-field:focus-within {
+  background: var(--ui-bg-surface);
+}
+
+#searchInput {
+  order: 1;
+  height: 26px;
+  padding: 4px;
+  font-size: var(--dy-fs-body);
+  color: var(--ui-label);
+}
+
+#searchInput::placeholder {
+  color: var(--ui-label-3);
+}
+
+.sb-input-go {
+  order: 0;
+}
+
+.sb-input-clear {
+  order: 2;
+}
+
+.sb-input-go,
+.sb-input-clear {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--ui-r-sm);
+  color: var(--ui-label-3);
+}
+
+.sb-input-go:hover,
+.sb-input-clear:hover {
+  background: var(--ui-fill-2);
+  color: var(--ui-label);
+}
+
+#searchInput:placeholder-shown ~ .sb-input-clear {
+  display: none;
+}
+
+.sb-count {
+  order: 3;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-fill-2);
+  color: var(--ui-label-2);
+  font-size: var(--dy-fs-caption);
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-count:empty {
+  display: none;
+}
+
+/* 弹出菜单触发器（macOS/iOS 菜单按钮）：灰底、8 圆角、尾随 chevron.down */
+.sb-scope {
+  height: var(--ui-ctl-h-lg);
+  padding: 6px;
+  gap: 6px;
+  border-radius: var(--ui-r-md);
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+  font-size: var(--dy-fs-body);
+  transition: background var(--dy-transition);
+}
+
+.sb-scope:hover {
+  background: var(--ui-fill-2);
+}
+
+.sb-scope.is-open {
+  background: var(--ui-fill-2);
+}
+
+.sb-scope-arrow {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ui-label-3);
+  transition: color var(--dy-transition);
+}
+
+.sb-scope:hover .sb-scope-arrow,
+.sb-scope.is-open .sb-scope-arrow {
+  color: var(--ui-label-2);
+}
+
+.sb-scope-arrow svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+.sb-scope-menu {
+  /* 按选项内容取宽（max-content），仅保证不小于触发器宽度：
+     长选项完整展示，浮层允许比按钮更宽 */
+  width: max-content;
+  min-width: 100%;
+  padding: 4px;
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-bg-elevated);
+  box-shadow: var(--dy-sh-3);
+}
+
+/* 顶栏尾部下拉贴近右缘：菜单按触发器右缘对齐向左展开，避免长选项菜单溢出窗口 */
+.topbar-tail .sb-scope-menu {
+  left: auto;
+  right: 0;
+}
+
+.sb-scope-option {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  /* 四边同值 4（26 高 − 18 行高）/ 2：右侧不再用 28px 内距给勾选图标留槽，
+     勾选图标是绝对定位（right 4），文案区自然让位 */
+  padding: 4px;
+  border: 0;
+  border-radius: var(--ui-r-sm);
+  background: transparent;
+  color: var(--ui-label);
+  font-size: var(--dy-fs-body);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sb-scope-option:hover {
+  background: var(--ui-accent);
+  color: #ffffff;
+}
+
+/* 选中项：尾随勾选图标（SF Symbols check），文案保持常规字重，不用加粗充当选中 */
+.sb-scope-option.active {
+  color: var(--ui-label);
+  font-weight: 400;
+}
+
+.sb-scope-check {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  display: none;
+  width: 12px;
+  height: 12px;
+  color: var(--ui-accent);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.sb-scope-option.active .sb-scope-check {
+  display: block;
+}
+
+.sb-scope-option:hover .sb-scope-check {
+  color: #ffffff;
+}
+
+.sb-scope-option.active:hover {
+  color: #ffffff;
+}
+
+/* ---------- 侧边栏 ---------- */
+.nav-rail {
+  padding: 8px 10px;
+  background: var(--ui-bg-panel);
+  box-shadow: inset -1px 0 0 var(--ui-separator);
+}
+
+.nav-rail-inner {
+  gap: 2px;
+}
+
+.rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rail-section-label {
+  padding: 12px 8px 4px;
+  color: var(--ui-label-3);
+  font-size: var(--dy-fs-caption);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
+.rail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ui-r-md);
+  background: transparent;
+  color: var(--ui-label);
+  font-family: var(--ui-font-ui);
+  font-size: var(--dy-fs-body);
+  font-weight: 500;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dy-transition), color var(--dy-transition);
+}
+
+.rail-item .rail-icon {
+  width: var(--ui-icon);
+  height: var(--ui-icon);
+  flex: none;
+  opacity: 0.82;
+}
+
+.rail-item:hover {
+  background: var(--ui-fill-1);
+}
+
+.rail-item:active {
+  background: var(--ui-fill-2);
+}
+
+.rail-item:disabled {
+  background: transparent;
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.rail-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-item .rail-badge {
+  position: static;
+  flex: none;
+  margin-left: auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--ui-r-md);
+  background: var(--ui-accent);
+  color: #ffffff;
+  font-size: var(--dy-fs-caption);
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: none;
+}
+
+.rail-section-foot {
+  /* 底部分组与上方分组只以留白分隔（2026-12-08 去掉 1px 发丝线，不再画 border-top）；
+     展开态基准的 margin 由收起态合并规则接管（特异性更高） */
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.domain-switch {
+  gap: 2px;
+}
+
+.ds-slider {
+  border-radius: var(--ui-r-md);
+  background: var(--ui-accent-soft);
+}
+
+.ds-btn {
+  color: var(--ui-label);
+}
+
+.ds-btn.active,
+.ds-btn.active:hover,
+.ds-btn.active:active {
+  background: transparent;
+  color: var(--ui-accent-text);
+  font-weight: 600;
+}
+
+.ds-btn.active .rail-icon {
+  opacity: 1;
+}
+
+/* 收起态：只留图标；分区用发丝线分隔，角标缩成圆点 */
+:root[data-rail="collapsed"] .nav-rail {
+  /* 四边 8px（2026-12-08 轨宽收到 48 = 8 + 32 + 8：首枚顶 8px 起排、按钮水平居中）。
+     本规则带 :root[data-rail] 前缀，特异性高于末尾的 .nav-rail{padding:8px}——
+     改轨内边距必须改这里，只改最终层不生效 */
+  padding: 8px;
+}
+
+:root[data-rail="collapsed"] .rail-section-label,
+:root[data-rail="collapsed"] .rail-label {
+  display: none;
+}
+
+:root[data-rail="collapsed"] .rail-item {
+  justify-content: center;
+  padding: 0;
+}
+
+/* 分区留白（收起态）：「资料库 / 工具」之间与底部分组（任务 / 设置）上缘同一条规则。
+   2026-12-08 去掉分区发丝线：不再画 border-top，组间只靠 margin 6 + padding 8 = 14px
+   的空档区分，上下间距对称（border 版本曾是 6/8 并把线画在上缘，视觉重心偏上） */
+:root[data-rail="collapsed"] .rail-section + .rail-section,
+:root[data-rail="collapsed"] .rail-section-foot {
+  margin: 6px 0 0;
+  padding: 8px 0 0;
+}
+
+:root[data-rail="collapsed"] .rail-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 8px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0;
+  line-height: 0;
+}
+
+:root[data-rail="collapsed"] .task-rail-entry {
+  position: relative;
+}
+
+/* ---------- 组别条 / 分段控件 ---------- */
+.group-bar {
+  padding: var(--ui-bar-pad) var(--ui-bar-pad-x);
+}
+
+.group-tabs {
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-fill-1);
+}
+
+.group-tab {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--ui-r-md);
+  color: var(--ui-label-2);
+  font-size: var(--dy-fs-body);
+  font-weight: 500;
+  line-height: 1;
+}
+
+.group-tab:hover {
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+}
+
+.group-tab.active {
+  color: var(--ui-label);
+  font-weight: 500;
+}
+
+.group-tab.active:hover {
+  background: transparent;
+}
+
+.group-tab.group-tab-fixed {
+  color: var(--ui-label-3);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.group-tab.group-tab-fixed:hover {
+  color: var(--ui-label-2);
+}
+
+.group-tab.group-tab-fixed.active {
+  color: var(--ui-label);
+}
+
+.group-tab-count,
+.group-tab.active .group-tab-count,
+.group-tab.group-tab-fixed .group-tab-count,
+.group-tab.group-tab-fixed.active .group-tab-count {
+  color: var(--ui-label-3);
+  font-size: var(--dy-fs-caption);
+}
+
+.group-slider {
+  top: 2px;
+  bottom: 2px;
+  border-radius: var(--ui-r-md);
+  background: var(--ui-bg-surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.04);
+}
+
+:root[data-theme="dark"] .group-slider {
+  background: #636366;
+  box-shadow: none;
+}
+
+/* ---------- 网格画布 ---------- */
+.grid-zone {
+  background: var(--ui-bg-canvas);
+}
+
+#mainGrid {
+  padding: 20px 20px 28px;
+}
+
+body.batch-mode #mainGrid {
+  padding-bottom: 104px;
+}
+
+/* ---------- 按钮 ---------- */
+.dy-btn {
+  height: var(--ui-ctl-h);
+  padding: 6px;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--ui-r-md);
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+  font-size: var(--dy-fs-body);
+  font-weight: 500;
+  transform: none;
+  transition: background var(--dy-transition), color var(--dy-transition), opacity var(--dy-transition);
+}
+
+.dy-btn:hover {
+  background: var(--ui-fill-2);
+  border-color: transparent;
+  transform: none;
+}
+
+.dy-btn:active {
+  background: var(--ui-fill-3);
+  transform: none;
+}
+
+.dy-btn-primary {
+  background: var(--ui-accent);
+  color: #ffffff;
+}
+
+.dy-btn-primary:hover {
+  background: var(--ui-accent-hover);
+}
+
+.dy-btn-primary:active {
+  background: var(--ui-accent-press);
+}
+
+.dy-btn-ghost {
+  background: var(--ui-fill-1);
+}
+
+.dy-btn-ghost:hover {
+  background: var(--ui-fill-2);
+  transform: none;
+}
+
+.dy-btn-danger {
+  background: transparent;
+  color: var(--ui-red-text);
+}
+
+.dy-btn-danger:hover {
+  background: var(--ui-red-soft);
+  color: var(--ui-red-text);
+  transform: none;
+}
+
+.dy-btn-sm {
+  height: 24px;
+  padding: 4px;
+  font-size: var(--dy-fs-meta);
+}
+
+.dy-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* 视频预览控件与详情底栏：覆盖在深色媒体上，图标恒白（不跟随浅色墨水翻转） */
+.work-video-controls .icon-btn,
+#detailOverlay .icon-btn,
+#detailOverlay .bar-icon-btn {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.work-video-controls .icon-btn:hover,
+#detailOverlay .icon-btn:hover,
+#detailOverlay .bar-icon-btn:hover {
+  color: #ffffff;
+}
+
+.icon-btn {
+  transform: none;
+}
+
+#topBar .bar-icon-btn svg,
+#groupBar .bar-icon-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.icon-btn:hover {
+  background: var(--dy-w-12);
+  transform: none;
+}
+
+.icon-btn:active {
+  transform: none;
+}
+
+.bar-icon-btn[aria-pressed="true"],
+.menu-item.is-open {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent-text);
+}
+
+.bar-icon-btn[aria-pressed="true"]:hover,
+.menu-item.is-open:hover {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent-text);
+}
+
+body.batch-mode #btnBatch {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent-text);
+}
+
+/* ---------- 输入 ---------- */
+.bf-input,
+.settings-text-input {
+  height: var(--ui-ctl-h);
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-r-md);
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+  font-size: var(--dy-fs-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.bf-input:focus,
+.settings-text-input:focus {
+  border-color: transparent;
+  background: var(--ui-fill-2);
+  box-shadow: none;
+  outline: none;
+}
+
+.bf-input::placeholder,
+.settings-text-input::placeholder {
+  color: var(--ui-label-3);
+}
+
+.settings-num {
+  height: 26px;
+  border-radius: var(--ui-r-sm);
+  background: var(--ui-fill-1);
+  border: 1px solid transparent;
+}
+
+.settings-num:focus {
+  border-color: transparent;
+  background: var(--ui-fill-2);
+  box-shadow: none;
+  outline: none;
+}
+
+/* ---------- 作品卡 ---------- */
+.work-card {
+  background: var(--ui-bg-surface);
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-lg);
+  box-shadow: var(--dy-sh-1);
+  transition: border-color var(--dy-transition), box-shadow var(--dy-transition);
+}
+
+.work-card:hover {
+  transform: none;
+  border-color: var(--ui-separator-strong);
+  box-shadow: var(--dy-sh-2);
+}
+
+.work-card:hover .work-info {
+  background: var(--ui-bg-surface);
+}
+
+.work-media {
+  background: var(--ui-fill-2);
+}
+
+.work-info {
+  background: var(--ui-bg-surface);
+  box-shadow: inset 0 1px 0 var(--ui-separator);
+}
+
+.work-author {
+  color: var(--ui-label);
+  font-size: var(--dy-fs-body);
+  font-weight: 600;
+}
+
+.work-create-time {
+  color: var(--ui-label-3);
+  font-size: var(--dy-fs-caption);
+}
+
+.work-author-flag-following {
+  background: var(--ui-green-soft);
+  color: var(--ui-green-text);
+}
+
+.work-author-flag-candidate {
+  background: var(--ui-purple-soft);
+  color: var(--ui-purple-text);
+}
+
+.work-type-badge {
+  padding: 3px;
+  border: 0;
+  border-radius: var(--ui-r-sm);
+  background: rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+/* 批量选择：Photos 式圆形勾选 */
+.work-checkbox,
+.following-checkbox {
+  width: 20px;
+  height: 20px;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.28);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+
+.work-checkbox svg,
+.following-checkbox svg {
+  width: 12px;
+  height: 12px;
+}
+
+.work-checkbox:hover,
+.following-checkbox:hover {
+  background: rgba(0, 0, 0, 0.42);
+}
+
+.work-checkbox.checked,
+.following-checkbox.checked {
+  background: var(--ui-accent);
+  border-color: #ffffff;
+  color: #ffffff;
+}
+
+/* Apple 主题层的 Shift 锚点描边改用本层强调色（基座用 --dy-primary） */
+body.batch-mode .work-card.range-anchor,
+body.batch-mode .following-card.range-anchor {
+  outline-color: var(--ui-accent);
+}
+
+/* ---------- 作者卡 ---------- */
+.following-card {
+  background: var(--ui-bg-surface);
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-lg);
+  box-shadow: var(--dy-sh-1);
+  transition: border-color var(--dy-transition), box-shadow var(--dy-transition);
+}
+
+.following-card:hover {
+  background: var(--ui-bg-surface);
+  border-color: var(--ui-separator-strong);
+  transform: none;
+  box-shadow: var(--dy-sh-2);
+}
+
+/* 只写 background-color，不得用 background 简写：后者会把前部 .following-avatar 的
+   background-size: cover / background-position: center 重置回 auto / 0% 0%，
+   头像将只显示原图左上角 48px 切片，看起来像随机色块（2026-12-07 修复） */
+.following-avatar,
+.following-avatar-fallback {
+  background-color: var(--ui-fill-2);
+}
+
+.work-card.sidebar-active,
+.work-card.sidebar-active:hover,
+.following-card.sidebar-active,
+.following-card.sidebar-active:hover {
+  border-color: var(--ui-accent);
+}
+
+/* ---------- 侧边作品栏 ---------- */
+/* 左缘不画 border-left：边界由 .sidebar-resize-handle::before 的 1px 发丝线承担，
+   两者同画会并排成双线（2026-12-08） */
+.sidebar {
+  background: var(--ui-bg-panel);
+  box-shadow: none;
+}
+
+.sidebar-author-head {
+  background: var(--ui-bg-panel);
+  box-shadow: inset 0 -1px 0 var(--ui-separator);
+}
+
+.sidebar-author-status {
+  background: var(--ui-green-soft);
+  color: var(--ui-green-text);
+  font-size: var(--dy-fs-footnote);
+}
+
+.sidebar-work-item {
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-md);
+  background: var(--ui-bg-surface);
+}
+
+.sidebar-work-item:hover {
+  border-color: var(--ui-separator-strong);
+}
+
+.sidebar-work-info {
+  background: var(--ui-bg-surface);
+  box-shadow: inset 0 1px 0 var(--ui-separator);
+}
+
+.sidebar-work-date {
+  color: var(--ui-label-3);
+  /* 与作品域 .work-create-time 同一档：基础层令牌 12px 在 Apple 层收到 11px */
+  font-size: var(--dy-fs-caption);
+}
+
+/* ---------- 批量条 ---------- */
+
+.batch-bar {
+  bottom: 20px;
+  min-height: var(--ui-bar-h);
+  padding: 8px;
+  gap: 4px;
+  border-radius: var(--ui-r-xl);
+  background: var(--ui-bg-elevated);
+  border: 1px solid var(--ui-separator);
+  box-shadow: var(--dy-sh-3);
+  max-width: calc(100vw - var(--rail-live-width, 48px) - var(--sidebar-live-width, 0px) - 24px);
+  transform: translateX(calc(-50% + (var(--rail-live-width, 48px) - var(--sidebar-live-width, 0px) - 6px) / 2));
+}
+
+.batch-bar-count b {
+  color: var(--ui-accent-text);
+  font-size: var(--dy-fs-body);
+  font-weight: 600;
+}
+
+.batch-bar-total {
+  color: var(--ui-label-3);
+}
+
+.batch-bar-btn {
+  border-radius: var(--ui-r-md);
+}
+
+.batch-bar-danger {
+  color: var(--ui-red-text);
+}
+
+.batch-bar-danger:hover {
+  background: var(--ui-red-soft);
+}
+
+.batch-bar-done {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--dy-r-pill);
+  background: var(--ui-accent);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.batch-bar-done:hover {
+  background: var(--ui-accent-hover);
+  color: #ffffff;
+}
+
+/* ---------- 空态 ---------- */
+.empty-state .empty-icon {
+  width: 96px;
+  height: 96px;
+  margin-bottom: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ui-fill-1);
+  box-shadow: none;
+}
+
+.empty-state p {
+  font-size: var(--dy-fs-section);
+  font-weight: 600;
+  color: var(--ui-label);
+}
+
+.empty-state .empty-hint {
+  font-size: var(--dy-fs-meta);
+  color: var(--ui-label-3);
+}
+
+.error-state .error-icon {
+  opacity: 0.35;
+}
+
+.error-state p {
+  font-size: var(--dy-fs-section);
+  font-weight: 600;
+}
+
+/* ---------- 详情层 ---------- */
+/* 详情恒为深色沉浸面：局部把墨水/文本/描边令牌反转为白，内部组件无需逐条改色 */
+#detailOverlay {
+  background: #000000;
+  --dy-text: #ffffff;
+  --dy-c-white: #ffffff;
+  --dy-text-secondary: rgba(255, 255, 255, 0.72);
+  --dy-text-muted: rgba(255, 255, 255, 0.55);
+  --dy-border: rgba(255, 255, 255, 0.14);
+  --dy-surface: rgba(255, 255, 255, 0.08);
+  --dy-surface-hover: rgba(255, 255, 255, 0.14);
+  --dy-surface-elevated: rgba(255, 255, 255, 0.12);
+  --dy-w-04: rgba(255, 255, 255, 0.04);
+  --dy-w-08: rgba(255, 255, 255, 0.08);
+  --dy-w-12: rgba(255, 255, 255, 0.12);
+  --dy-w-16: rgba(255, 255, 255, 0.16);
+  --dy-w-20: rgba(255, 255, 255, 0.2);
+  --dy-w-35: rgba(255, 255, 255, 0.35);
+  --dy-w-55: rgba(255, 255, 255, 0.55);
+  --dy-w-72: rgba(255, 255, 255, 0.72);
+  --dy-w-90: rgba(255, 255, 255, 0.9);
+  --detail-ctl-bg: rgba(20, 20, 22, 0.42);
+  --detail-ctl-bg-hover: rgba(20, 20, 22, 0.62);
+  --detail-ctl-border: rgba(255, 255, 255, 0.14);
+  --detail-ctl-border-hover: rgba(255, 255, 255, 0.28);
+  --detail-ctl-shadow: 0 6px 20px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --detail-ctl-blur: blur(16px) saturate(1.2);
+  --detail-ctl-icon-opacity: 0.82;
+}
+
+#detailOverlay::before {
+  filter: blur(20px);
+}
+
+/* 均匀压暗：浮动控件的白字/白图标在任何封面上都有对比度 */
+#detailOverlay::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.media-view {
+  width: min(100%, calc((100vh - var(--dy-bar-h)) * var(--media-aspect, 0.5625)));
+  border-radius: 0;
+  overflow: hidden;
+}
+
+#detailClose {
+  top: 20px;
+  left: 20px;
+  width: 36px;
+  height: 36px;
+}
+
+#detailClose svg {
+  width: 18px;
+  height: 18px;
+}
+
+.detail-nav-btn {
+  left: calc(10vw - 20px);
+  width: 40px;
+  height: 40px;
+}
+
+.detail-nav-btn.detail-nav-right {
+  right: calc(10vw - 20px);
+}
+
+.detail-nav-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+#detailSwitcher {
+  top: 50%;
+  width: 40px;
+  border-radius: var(--dy-r-pill);
+}
+
+#detailSwitcher button {
+  height: 36px;
+}
+
+#detailSwitcher button svg {
+  width: 16px;
+  height: 16px;
+}
+
+#detailAuthorLink {
+  top: calc(50% - 90px);
+  right: 16px;
+  width: 44px;
+  height: 44px;
+}
+
+#detailActionRail {
+  right: 20px;
+  top: calc(50% + 46px);
+  gap: 10px;
+}
+
+.detail-rail-btn {
+  width: 36px;
+  height: 36px;
+}
+
+.detail-rail-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.detail-rail-btn:hover:not(:disabled),
+.detail-rail-btn:active:not(:disabled),
+#detailAuthorLink:hover,
+#detailAuthorLink:active {
+  transform: none;
+}
+
+#detailLikeBtn.on {
+  color: var(--ui-red);
+}
+
+#detailCollectBtn.on {
+  color: var(--ui-orange);
+}
+
+/* 播放条基础几何：后续「详情底栏」段覆盖为整条通栏贴底 */
+#detailBottomBar {
+  position: absolute;
+  left: 50%;
+  right: auto;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: min(720px, calc(100% - 32px));
+  height: 48px;
+  padding: 0 8px;
+  gap: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--ui-r-2xl);
+  background: rgba(28, 28, 30, 0.72);
+  box-shadow: var(--dy-sh-3);
+  backdrop-filter: var(--detail-ctl-blur);
+}
+
+.detail-bar-text {
+  font-size: var(--dy-fs-body);
+}
+
+.detail-bar-time,
+.detail-bar-order,
+.detail-bar-date,
+.detail-bar-counter {
+  font-size: var(--dy-fs-caption);
+}
+
+#detailProgress {
+  left: 12px;
+  right: 12px;
+  top: 4px;
+  height: 14px;
+}
+
+#detailProgress .track {
+  top: 5px;
+  height: 3px;
+  border-radius: var(--dy-r-pill);
+  background: rgba(255, 255, 255, 0.22);
+}
+
+#detailProgress:hover .track,
+#detailProgress:focus-visible .track {
+  top: 4px;
+  height: 5px;
+}
+
+#detailProgress .track-thumb {
+  width: 10px;
+  height: 10px;
+  background: #ffffff;
+}
+
+#detailProgress .time-tip {
+  bottom: 26px;
+}
+
+#noteSegs {
+  inset: 5px 0 auto;
+  height: 3px;
+  gap: 4px;
+}
+
+#noteSegs .seg {
+  height: 3px;
+  border-radius: var(--dy-r-pill);
+  background: rgba(255, 255, 255, 0.28);
+}
+
+#noteSegs .seg:hover {
+  transform: none;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+/* ---------- 弹窗 ---------- */
+.dialog-overlay {
+  background: var(--ui-overlay);
+  backdrop-filter: blur(8px);
+}
+
+.dialog-overlay.layered {
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.dy-dialog {
+  max-width: 560px;
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-2xl);
+  background: var(--ui-bg-elevated);
+  box-shadow: var(--dy-sh-4);
+}
+
+.dy-dialog-header {
+  min-height: var(--ui-bar-h);
+  padding: var(--ui-bar-pad);
+  box-shadow: inset 0 -1px 0 var(--ui-separator);
+  font-size: var(--dy-fs-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.dy-dialog-body {
+  padding: 16px 20px;
+  font-size: var(--dy-fs-body);
+}
+
+/* 无签名引导里的扩展网址：正文内嵌代码，降到元信息档并显式用等宽字体 */
+.ns-url {
+  font-family: var(--ui-font-mono);
+  font-size: var(--dy-fs-meta);
+}
+
+.dy-dialog-footer {
+  min-height: var(--ui-bar-h);
+  padding: var(--ui-bar-pad);
+  box-shadow: inset 0 1px 0 var(--ui-separator);
+}
+
+.dy-dialog-footer .dy-btn {
+  height: var(--ui-ctl-h);
+}
+
+/* ---------- 设置（macOS 系统设置式分组列表） ---------- */
+.settings-shell {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+
+.settings-side {
+  background: var(--ui-bg-panel);
+  border-right: 1px solid var(--ui-separator);
+}
+
+.settings-side-title {
+  padding: 16px 14px 10px;
+  font-size: var(--dy-fs-section);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.settings-nav {
+  padding: 2px 8px 8px;
+}
+
+.settings-nav-item {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--ui-r-sm);
+  color: var(--ui-label-2);
+  font-size: var(--dy-fs-body);
+}
+
+.settings-nav-item:hover {
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+}
+
+.settings-nav-item[aria-current="page"] {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent-text);
+  font-weight: 600;
+}
+
+/* macOS 系统设置侧栏行不带「前往」箭头：导航项只表达选中态 */
+.settings-nav-item .settings-nav-chev {
+  display: none;
+}
+
+.settings-main-head {
+  padding: 0 12px 0 16px;
+  box-shadow: inset 0 -1px 0 var(--ui-separator);
+}
+
+.settings-head-title {
+  font-size: var(--dy-fs-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.settings-head-desc {
+  color: var(--ui-label-3);
+  font-size: var(--dy-fs-meta);
+}
+
+.settings-body {
+  padding: 20px 24px 16px;
+}
+
+.settings-section {
+  margin-bottom: 14px;
+}
+
+.settings-sec-title {
+  margin: 0 2px 6px;
+  color: var(--ui-label-3);
+  font-size: var(--dy-fs-section);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.settings-card {
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-bg-surface);
+}
+
+.settings-row {
+  min-height: 44px;
+  padding: 0 14px;
+}
+
+.settings-card > .settings-row + .settings-row::before,
+.settings-card > .task-item + .task-item::before {
+  left: 14px;
+  right: 14px;
+  background: var(--ui-separator);
+}
+
+.settings-row-label {
+  font-size: var(--dy-fs-body);
+  color: var(--ui-label);
+}
+
+.settings-row-sub {
+  font-size: var(--dy-fs-meta);
+  color: var(--ui-label-3);
+}
+
+.settings-row-value {
+  font-size: var(--dy-fs-body);
+  color: var(--ui-label-3);
+}
+
+.settings-link {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ui-r-sm);
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+  font-size: var(--dy-fs-body);
+}
+
+.settings-link:hover {
+  background: var(--ui-fill-2);
+  color: var(--ui-label);
+  border-color: transparent;
+}
+
+.settings-link.danger {
+  color: var(--ui-red-text);
+}
+
+.settings-link.danger:hover {
+  background: var(--ui-red-soft);
+  color: var(--ui-red-text);
+  border-color: transparent;
+}
+
+.settings-switch {
+  width: 38px;
+  height: 22px;
+}
+
+.settings-switch-track {
+  background: var(--ui-fill-3);
+}
+
+.settings-switch-knob {
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.settings-switch input:checked ~ .settings-switch-knob {
+  transform: translateX(16px);
+}
+
+.settings-switch input:checked ~ .settings-switch-track {
+  background: var(--ui-green);
+}
+
+.settings-num {
+  width: 72px;
+}
+
+.settings-text-input {
+  height: 30px;
+}
+
+.settings-side-foot {
+  color: var(--ui-label-3);
+  font-family: var(--ui-font-mono);
+  font-size: var(--dy-fs-footnote);
+}
+
+/* 外观单选：右侧 18px 圆点（macOS 单选样式） */
+.appearance-row {
+  cursor: pointer;
+}
+
+.appearance-radio {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid var(--ui-separator-strong);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  transition: border-color var(--dy-transition), background var(--dy-transition), box-shadow var(--dy-transition);
+}
+
+.appearance-radio:hover {
+  border-color: var(--ui-label-3);
+}
+
+.appearance-radio:checked {
+  border-color: var(--ui-accent);
+  background: #ffffff;
+  box-shadow: inset 0 0 0 5px var(--ui-accent);
+}
+
+.appearance-radio:checked:hover {
+  border-color: var(--ui-accent-hover);
+}
+
+.appearance-radio:focus-visible {
+  outline: none;
+}
+
+/* ---------- Toast ---------- */
+.toast-stack {
+  top: 16px;
+  gap: 8px;
+}
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 420px;
+  padding: 10px 14px;
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-xl);
+  background: var(--ui-toast-bg);
+  backdrop-filter: blur(20px) saturate(1.8);
+  color: var(--ui-label);
+  font-size: var(--dy-fs-body);
+  line-height: 1.45;
+  text-align: left;
+  box-shadow: var(--dy-sh-3);
+}
+
+.toast::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--ui-label-3);
+}
+
+.toast-info::before {
+  background: var(--ui-accent);
+}
+
+.toast-success::before {
+  background: var(--ui-green);
+}
+
+.toast-error::before {
+  background: var(--ui-red);
+}
+
+.toast-title {
+  font-weight: 500;
+}
+
+.toast-desc {
+  margin-top: 2px;
+  color: var(--ui-label-2);
+  font-size: var(--dy-fs-meta);
+}
+
+/* ---------- 任务坞 ---------- */
+.task-dock {
+  width: 360px;
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-xl);
+  background: var(--ui-bg-elevated);
+  box-shadow: var(--dy-sh-3);
+}
+
+.task-dock-head {
+  padding: 8px 12px;
+}
+
+.task-dock-title {
+  font-size: var(--dy-fs-body);
+  letter-spacing: 0;
+}
+
+.task-dock-item {
+  padding: 8px 12px;
+}
+
+.task-dock-item + .task-dock-item {
+  border-top-color: var(--ui-separator);
+}
+
+.task-dock-item[data-status="failed"] .task-dock-item-status .sync-status-main,
+.task-dock-item[data-status="failed"] .sync-status-main {
+  color: var(--ui-red-text);
+}
+
+.task-dock-actions .dy-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  background: var(--ui-fill-1);
+}
+
+.task-dock-actions .dy-btn:hover {
+  background: var(--ui-fill-2);
+  border-color: transparent;
+}
+
+.task-dock-actions .dy-btn.dy-btn-danger:hover {
+  background: var(--ui-red-soft);
+  color: var(--ui-red-text);
+}
+
+/* ---------- 动效收敛 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .spinner {
+    animation-duration: 0.8s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
+/* ============================================================
+   紧凑密度档（2026-12-08；取代 2026-12-05 的「90% 缩放放大档」）
+   ------------------------------------------------------------
+   背景：12-05 那轮按 90% 浏览器缩放把字号/控件/工具条/卡片信息条整体抬了一档
+   （52/36/34、设置行 46、内容区 28），100% 缩放下比 macOS 参考尺寸松 15–20%，
+   密度感偏低。本轮改为「紧凑档」，取值仍是成套的、落在 4pt 网格内：
+     条高 52→48（= 8 + 32 + 8）、图标按钮 36→32（跟随 --ui-bar-row 自动推导）、
+     工具条左右 14→12、大控件 36→32、设置行 46→38、设置内容区 28→18、
+     网格边距 22→18、批量条 52→48、详情底栏 52→48。
+   不动的东西：图标字号（保持 22，收的是留白不是字形）、圆角档位（仍只用 6/8/10/12/16，胶囊另计，
+   卡片统一到 12）、配色与材质、
+   媒体控件命中区（详情右缘 40 / 头像 48 / 图集箭头 56；底栏播放键随工具条 32）、开关 42×24 —— Apple 的紧凑化也是「留白先收、
+   控件尺寸跟随、字形与命中目标最后才动」。
+   本节是全局最后一层，属性覆盖前两层（基础规则 / Apple 皮肤层），改值只改这里。
+   ============================================================ */
+
+/* ---------- 顶栏与搜索场 ---------- */
+#topBar {
+  gap: 8px;
+}
+
+.domain-crumb .crumb-domain {
+  font-size: var(--dy-fs-section);
+}
+
+.sb-field {
+  flex-basis: 140px;
+  max-width: 260px;
+  height: var(--ui-ctl-h-lg);
+  padding: 2px;
+  border-radius: var(--ui-r-lg);
+}
+
+#searchInput {
+  height: 28px;
+  font-size: var(--dy-fs-body);
+}
+
+.sb-input-go,
+.sb-input-clear {
+  width: 24px;
+  height: 24px;
+}
+
+.sb-input-go svg,
+.sb-input-clear svg {
+  width: 16px;
+  height: 16px;
+}
+
+.sb-count {
+  min-width: 20px;
+  height: 20px;
+  padding: 2px;
+  border-radius: var(--ui-r-lg);
+  font-size: var(--dy-fs-caption);
+  line-height: 16px;
+}
+
+/* ---------- 组别条 / 分段控件 ---------- */
+.group-tabs {
+  border-radius: var(--ui-r-lg);
+}
+
+.group-tab {
+  /* 紧凑档：28 在 32 内容行内居中（上下各 2），与 macOS 紧凑工具栏的分段控件同比例；
+     32 时正好顶满内容行，视觉上把组别条撑成第二根「粗条」 */
+  height: 28px;
+  padding: 6px;
+  border-radius: var(--ui-r-md);
+  font-size: var(--dy-fs-body);
+}
+
+.group-tab-count,
+.group-tab.active .group-tab-count,
+.group-tab.group-tab-fixed .group-tab-count,
+.group-tab.group-tab-fixed.active .group-tab-count {
+  font-size: var(--dy-fs-meta);
+}
+
+.group-slider {
+  border-radius: var(--ui-r-md);
+}
+
+/* ---------- 工具条按钮 ---------- */
+.bar-icon-btn {
+  width: var(--ui-bar-row);
+  height: var(--ui-bar-row);
+  border-radius: var(--ui-r-md);
+}
+
+.bar-icon-btn svg,
+#topBar .bar-icon-btn svg,
+#groupBar .bar-icon-btn svg {
+  width: var(--ui-icon);
+  height: var(--ui-icon);
+}
+
+/* ---------- 顶栏工具菜单（校准 / 同步 / 更多） ----------
+   2026-12-08 由左导航轨「工具」分组迁入顶栏右端：触发器一枚图标按钮，弹出面板是
+   一行同规格图标按钮（3 × 32 + 2 × 2 间距 + 2 × 4 内边距 + 2 × 1 描边 = 110 × 42），
+   贴触发器右缘向左展开；按钮沿用控制条纯图标规则，面板只补浮层底色/描边/投影 */
+.tool-menu {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.tool-menu-panel {
+  position: absolute;
+  /* 触发器底缘 40 + 16 = 56：面板上缘距顶栏底线 8px，读作独立浮层而不是贴在条上
+     （触发器的 8px 恰好等于顶栏下内边距，只写 +8 会正好贴上底线） */
+  top: calc(100% + 16px);
+  right: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-bg-elevated);
+  box-shadow: var(--dy-sh-3);
+}
+
+/* 面板自带 display:flex，与通用 .hidden 同特异性会原样覆盖 —— 成对声明 */
+.tool-menu-panel.hidden {
+  display: none;
+}
+
+/* 触发器打开态：与批量开关同档的填充反馈（面板内三枚按钮不参与） */
+.tool-menu .bar-icon-btn[aria-expanded="true"] {
+  background: var(--ui-fill-2);
+  color: var(--ui-label);
+}
+
+.tool-menu-panel .bar-icon-btn {
+  width: var(--ui-bar-row);
+  height: var(--ui-bar-row);
+  border-radius: var(--ui-r-md);
+}
+
+/* ---------- 左侧导航轨 ---------- */
+.nav-rail {
+  /* 轨宽 48 = 8 + 32 + 8：2026-12-08 由 60 收到 48，左右留白与顶栏上下留白同为 8px；
+     按钮仍水平居中（48 − 32 = 16，两侧各 8），hover 药丸不再离窗口边线过远 */
+  padding: 8px;
+}
+
+.rail-section-label {
+  padding: 8px;
+  font-size: var(--dy-fs-caption);
+}
+
+.rail-item {
+  height: 32px;
+  gap: 10px;
+  padding: 6px;
+  border-radius: var(--ui-r-md);
+  font-size: var(--dy-fs-body);
+}
+
+.rail-item .rail-icon {
+  width: var(--ui-icon);
+  height: var(--ui-icon);
+}
+
+.rail-item .rail-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 2px;
+  border-radius: var(--ui-r-md);
+  font-size: var(--dy-fs-caption);
+  line-height: 14px;
+}
+
+.rail-section-foot {
+  /* 仅展开态参考值：收起态被上方 :root[data-rail="collapsed"] 合并规则覆盖 */
+  margin-top: 8px;
+  padding: 0;
+}
+
+/* ---------- 主网格 / 卡片 ---------- */
+#mainGrid {
+  /* 视窗内边距 = 卡片间距（2026-12-08 内外同距）：四边同读 --dy-card-gap（= config.CARD_GAP，
+     外观「间距与边距」可改），首列卡片与分组标签共用一条边线，四周呼吸 = 卡间留白；
+     批量态的底部安全区由下方 body.batch-mode 单独给 */
+  padding: var(--dy-card-gap, 8px);
+}
+
+body.batch-mode #mainGrid {
+  padding-bottom: 100px;
+}
+
+/* 三类卡片圆角统一口径：主网格作品卡 / 作者卡 / 侧栏作品卡同为 12px
+   （侧栏基础层 --dy-radius 与 Apple 层的 --ui-r-md 均为 8px，由本层收口，2026-12-08） */
+.work-card,
+.following-card,
+.sidebar-work-item {
+  border-radius: var(--ui-r-xl);
+}
+
+.work-author {
+  line-height: 18px;
+}
+
+.work-create-time {
+  line-height: 18px;
+}
+
+.work-author-row {
+  line-height: 18px;
+}
+
+/* 高度/内边距已与作品卡 .work-info 共用 --dy-card-info-height / --dy-card-pad-*，
+   本层不再覆写（2026-12-08 对齐，原 28px / padding 2px 已删除）；只保留紧凑档字号 */
+.sidebar-work-info {
+  font-size: var(--dy-fs-meta);
+  line-height: 18px;
+}
+
+/* 日期文本与作品域 .work-create-time 完全同款：字号 11px 已在 Apple 层落定，
+   本层只把行高收到 18px（原侧栏专属的 12px 字号已删除，2026-12-08 对齐） */
+.sidebar-work-date {
+  line-height: 18px;
+}
+
+/* ---------- 批量条 ---------- */
+.batch-bar {
+  bottom: 18px;
+  min-height: 48px;
+  padding: 8px;
+  gap: 6px;
+  border-radius: var(--ui-r-xl);
+}
+
+.batch-bar-count {
+  font-size: var(--dy-fs-body);
+}
+
+.batch-bar-count b {
+  font-size: var(--dy-fs-body);
+}
+
+.batch-bar-total {
+  font-size: var(--dy-fs-body);
+}
+
+.batch-bar-btn {
+  min-width: 32px;
+  height: 32px;
+  border-radius: var(--ui-r-md);
+}
+
+.batch-bar-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.batch-bar-done {
+  height: 32px;
+  padding: 6px;
+  font-size: var(--dy-fs-body);
+}
+
+/* ---------- 空态 ---------- */
+.empty-state .empty-icon {
+  width: 104px;
+  height: 104px;
+  margin-bottom: 20px;
+}
+
+.empty-state p,
+.error-state p {
+  font-size: var(--dy-fs-section);
+}
+
+.empty-state .empty-hint {
+  font-size: var(--dy-fs-meta);
+}
+
+/* ---------- 详情层 ---------- */
+.media-view {
+  width: min(100%, calc((100vh - var(--dy-bar-h)) * var(--media-aspect, 0.5625)));
+  border-radius: 0;
+}
+
+#detailClose {
+  top: 22px;
+  left: 22px;
+  width: 56px;
+  height: 56px;
+}
+
+#detailClose svg {
+  width: 24px;
+  height: 24px;
+}
+
+.detail-nav-btn {
+  /* .detail-body 已扣除底栏，50% 即内容区中线，与右缘切换器同一 y */
+  top: 50%;
+  left: max(calc(10vw - 28px), 80px);
+  width: 56px;
+  height: 56px;
+}
+
+.detail-nav-btn.detail-nav-right {
+  right: max(calc(10vw - 28px), 80px);
+}
+
+.detail-nav-btn svg {
+  width: 24px;
+  height: 24px;
+}
+
+#detailSwitcher {
+  top: calc((100% - var(--dy-bar-h)) / 2);
+  width: 44px;
+  /* 44px 胶囊右缘 20：圆心 W−42，与 48px 头像、40px 操作列同轴 */
+  right: 20px;
+}
+
+#detailSwitcher button {
+  height: 40px;
+}
+
+#detailSwitcher button svg {
+  width: 18px;
+  height: 18px;
+}
+
+#detailAuthorLink {
+  top: calc((100% - var(--dy-bar-h)) / 2 - 101px);
+  right: 18px;
+  width: 48px;
+  height: 48px;
+}
+
+#detailActionRail {
+  right: 22px;
+  top: calc((100% - var(--dy-bar-h)) / 2 + 53px);
+  gap: 12px;
+}
+
+.detail-rail-btn {
+  width: 40px;
+  height: 40px;
+}
+
+.detail-rail-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+#detailBottomBar {
+  width: min(760px, calc(100% - 32px));
+  height: 48px;
+  padding: 8px;
+  gap: 8px;
+  border-radius: var(--dy-r-pill);
+}
+
+.detail-bar-text {
+  font-size: var(--dy-fs-body);
+}
+
+.detail-bar-time,
+.detail-bar-order,
+.detail-bar-date,
+.detail-bar-counter {
+  font-size: var(--dy-fs-meta);
+}
+
+#detailProgress {
+  left: 14px;
+  right: 14px;
+  top: 4px;
+  height: 14px;
+}
+
+#detailProgress .track {
+  top: 6px;
+  height: 3px;
+}
+
+#detailProgress:hover .track,
+#detailProgress:focus-visible .track {
+  top: 5px;
+  height: 5px;
+}
+
+#detailProgress .track-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+#detailProgress .time-tip {
+  bottom: 28px;
+}
+
+/* ---------- 弹窗骨架 ---------- */
+.dy-dialog {
+  max-width: 600px;
+}
+
+.dy-dialog-header {
+  font-size: var(--dy-fs-title);
+}
+
+.dy-dialog-body {
+  padding: 12px;
+  font-size: var(--dy-fs-body);
+}
+
+/* ---------- 设置 ---------- */
+.dy-dialog.settings-dialog {
+  width: min(980px, calc(100% - 32px));
+  height: min(760px, calc(100dvh - 32px));
+}
+
+.settings-shell {
+  grid-template-columns: 224px minmax(0, 1fr);
+}
+
+.settings-side-title {
+  padding: 12px;
+  font-size: var(--dy-fs-section);
+}
+
+.settings-nav {
+  padding: 8px;
+}
+
+.settings-nav-item {
+  height: 32px;
+  padding: 6px;
+  border-radius: var(--ui-r-sm);
+  font-size: var(--dy-fs-body);
+}
+
+.settings-nav-group + .settings-nav-group {
+  margin-top: 12px;
+}
+
+.settings-main-head {
+  padding: 8px;
+}
+
+.settings-head-title {
+  font-size: var(--dy-fs-title);
+}
+
+.settings-head-desc {
+  font-size: var(--dy-fs-meta);
+}
+
+.settings-body {
+  /* 四边同值 12（2026-12-08）：与 .dy-dialog-body 同档，同时把与设置头 8px 内距的落差收到 4px */
+  padding: 12px;
+}
+
+.settings-sec-title {
+  margin: 0 2px 7px;
+  font-size: var(--dy-fs-section);
+}
+
+.settings-card {
+  border-radius: var(--ui-r-xl);
+}
+
+.settings-row {
+  min-height: 38px;
+  padding: 8px;
+}
+
+.settings-card > .settings-row + .settings-row::before,
+.settings-card > .task-item + .task-item::before {
+  /* 与紧凑档 settings-row 的 8px 内边距对齐：分隔线起止跟着文字，不落在文字左侧 6px 处 */
+  left: 8px;
+  right: 8px;
+}
+
+.settings-row-label {
+  font-size: var(--dy-fs-body);
+}
+
+.settings-row-sub {
+  font-size: var(--dy-fs-meta);
+}
+
+.settings-row-value {
+  font-size: var(--dy-fs-body);
+}
+
+.settings-link {
+  height: 26px;
+  padding: 5px;
+  font-size: var(--dy-fs-body);
+}
+
+.settings-switch {
+  width: 42px;
+  height: 24px;
+}
+
+.settings-switch-knob {
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+}
+
+.settings-switch input:checked ~ .settings-switch-knob {
+  transform: translateX(18px);
+}
+
+.settings-num {
+  width: 80px;
+}
+
+.settings-text-input {
+  height: 32px;
+}
+
+.settings-side-foot {
+  font-size: var(--dy-fs-footnote);
+}
+
+.appearance-radio {
+  width: 20px;
+  height: 20px;
+}
+
+.appearance-radio:checked {
+  box-shadow: inset 0 0 0 6px var(--ui-accent);
+}
+
+/* ---------- Toast ---------- */
+.toast-stack {
+  top: 18px;
+  gap: 10px;
+}
+
+.toast {
+  gap: 10px;
+  max-width: 440px;
+  padding: 12px;
+  border-radius: var(--ui-r-xl);
+  font-size: var(--dy-fs-body);
+}
+
+.toast::before {
+  width: 9px;
+  height: 9px;
+  margin-top: 5px;
+}
+
+.toast-desc {
+  font-size: var(--dy-fs-meta);
+}
+
+/* ---------- 任务坞 ---------- */
+.task-dock {
+  width: 380px;
+  border-radius: var(--ui-r-xl);
+}
+
+.task-dock-head {
+  padding: 10px;
+}
+
+.task-dock-title {
+  font-size: var(--dy-fs-body);
+}
+
+.task-dock-item {
+  padding: 10px;
+}
+
+.task-dock-actions .dy-btn {
+  height: 30px;
+  padding: 6px;
+  font-size: var(--dy-fs-body);
+}
+
+/* 窄屏仍保持单列 + 抽屉导航：校准层只放大尺寸，不能把 236px 双列带进 ≤760px */
+@media (max-width: 760px) {
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-side {
+    width: 236px;
+  }
+
+  .settings-body {
+    padding: 18px 16px 20px;
+  }
+}
+
+/* ===== 详情底栏：视频/图集播放条（2026-12-07） =====
+   底栏占独立 48px，内容区（.detail-body）高度已扣除 --dy-bar-h，媒体底边止于底栏上沿，
+   底栏不再覆盖画面；timeline 紧贴底栏上沿：静止时落在底栏顶部 2px 内，不压内容、不压控制行；
+   悬浮只向上膨胀，不占底栏高度。底栏单行 48px：播放/暂停钉最左，播放键右侧依次为
+   视频时间/图集 K/N、作者、日期；音量、循环与对外动作全部收在右侧，中部留空，不设中心 transport。 */
+#detailBottomBar {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  transform: none;
+  width: 100%;
+  max-width: none;
+  /* 与顶栏同一组令牌：条高 --ui-bar-h(48)、内距 --ui-bar-pad(8)、按钮行 --ui-bar-row(32)，
+     左导航轨宽同为 48 —— 三处共用同一模数，密度档调值自动同步 */
+  height: var(--ui-bar-h);
+  padding: var(--ui-bar-pad);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "play meta tools actions";
+  column-gap: 0;
+  align-items: center;
+  /* 48 = 8 + 32 + 8，与顶栏同模数（左导航轨宽也是 48）：顶线改画 inset 阴影
+     （与顶栏同一做法，不占布局高度），内容盒正好 32 = 按钮行高，纯图标按钮
+     与左导航轨同为 32×32 + 22px 图标。align-content 仅作兜底：若再放入高于 32
+     的控件，缺省 start 会让整行下沉 */
+  align-content: center;
+  border: 0;
+  border-radius: 0;
+  background: rgba(26, 26, 28, 0.74);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 -8px 24px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(24px) saturate(180%);
+}
+
+/* 播放/暂停钉最左，与底栏其余纯图标按钮同档：32×32、8px 圆角、22px 图标（同左导航轨），
+   常态只显示白色字形，hover/focus 才浮出方形 wash（2026-12-08 取消 40px 圆钮） */
+#detailPlayBtn {
+  grid-area: play;
+  justify-self: start;
+  align-self: center;
+  width: var(--dy-icon-btn-size);
+  height: var(--dy-icon-btn-size);
+  margin-right: 12px;
+}
+
+/* 播放三角的光学重心略偏左，向右补 1px 保持命中区内视觉居中 */
+#detailPlayBtn .ic-play {
+  margin-left: 1px;
+}
+
+/* timeline 紧贴底栏上沿：顶线（inset 1px）下方 1px 起、占 1–3px，可见像素不压画面；
+   悬浮只向上膨胀，不占底栏高度。底栏顶线改 inset 阴影后 padding box 由 47 变 48，
+   bottom 同步 -3px 才能保持轨道仍在顶线下方 1px */
+#detailProgress {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  top: auto;
+  bottom: calc(100% - 3px);
+  height: 2px;
+}
+
+/* 透明命中区向底栏内延伸 12px（不向内容区上方探），可见轨道贴在元素下缘时，
+   指针在「轨道 / 底栏」边界不会反复进出；内容区底部不被进度条拦截点击 */
+#detailProgress::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: -12px;
+}
+
+#detailProgress .track {
+  top: auto;
+  bottom: 0;
+  height: 2px;
+  border-radius: var(--dy-r-pill);
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+/* 只向上长高，底边始终贴住同一道缝：底边不动，指针不会因轨道抬升而掉出 hover */
+#detailProgress:hover .track,
+#detailProgress:focus-visible .track {
+  top: auto;
+  bottom: 0;
+  height: 4px;
+}
+
+#detailProgress .track-played {
+  background: rgba(255, 255, 255, 0.78);
+}
+
+#noteSegs {
+  inset: auto 0 0;
+  height: 2px;
+}
+
+#noteSegs .seg {
+  position: relative;
+  height: 2px;
+  border-radius: var(--dy-r-pill);
+  background: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  overflow: visible;
+}
+
+/* 分段高亮跟随整条手指区：视觉条只有 2–4px，透明命中区向下补到 14px，
+   hover 不会因为指针在细条上下抖动而在「亮 / 暗」之间跳，也不拦截内容区点击 */
+#noteSegs .seg::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: -12px;
+}
+
+#noteSegs .seg .seg-fill {
+  background: rgba(255, 255, 255, 0.78);
+  border-radius: inherit;
+}
+
+/* 分段条同理：底边固定，只向上由 2px 长到 4px */
+#detailProgress:hover #noteSegs,
+#detailProgress:focus-visible #noteSegs {
+  bottom: 0;
+  height: 4px;
+}
+
+#detailProgress:hover #noteSegs .seg,
+#detailProgress:focus-visible #noteSegs .seg {
+  height: 4px;
+}
+
+.bar-meta {
+  grid-area: meta;
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 播放/暂停右侧先放视频时间或图集 K/N，与昵称同级：14/600 白 */
+.bar-meta .detail-bar-order,
+.bar-meta .detail-bar-time {
+  flex: 0 0 auto;
+  margin-right: 12px;
+  font-size: var(--dy-fs-body);
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--dy-c-white);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 昵称紧随进度读数；长昵称省略，日期不被挤压 */
+.bar-meta .detail-bar-author {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.detail-bar-date {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0;
+  font-size: var(--dy-fs-caption);
+  line-height: 1.2;
+  color: var(--dy-w-55);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 日期是次级信息，和它前面的时间/K/N 或昵称之间用发丝点衔接 */
+.bar-meta:has(.detail-bar-order:not(.hidden), .detail-bar-time:not(.hidden), .detail-bar-author:not(.hidden)) .detail-bar-date::before {
+  content: "·";
+  margin: 0 6px;
+  color: var(--dy-w-35);
+  font-size: var(--dy-fs-meta);
+  line-height: 1.2;
+}
+
+/* 右侧功能组：音量/循环，不再包中心胶囊；与 meta 文本之间留 12px */
+.bar-tools {
+  grid-area: tools;
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 2px;
+  margin-left: 12px;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* 对外动作组：与功能组同处一条按钮行——2026-12-08 去掉发丝线后，原 10px 组间距
+   让第 2/3 枚按钮之间明显宽于其余；组间距与组内 gap 同取 2px，四枚按钮等距 */
+.bar-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 2px;
+  margin-left: 2px;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* 底栏纯图标按钮与左导航轨同档：32 方钮 + 8px 圆角 + 22px 图标（--ui-icon），不做圆形。
+   图标尺寸由 .bar-icon-btn svg 统一给出（--ui-icon，与左栏同一令牌），圆角同全局 8px，
+   与 .rail-item 完全同值 */
+#detailBottomBar .bar-icon-btn {
+  border-radius: var(--dy-radius);
+}
+
+.detail-bar-counter {
+  padding: 6px;
+}
+
+/* 循环关闭态是「重复」符号的弱化呈现，而不是另一个播放三角 */
+.icon-btn svg.ic-loop-off {
+  opacity: 0.7;
+}
+
+/* 窄窗：全部信息保留，只收紧横向间距与按钮，不隐藏作者/日期 */
+@media (max-width: 560px) {
+  #detailProgress {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: calc(100% - 3px);
+    height: 12px;
+  }
+
+  #detailPlayBtn {
+    margin-right: 8px;
+  }
+
+  .bar-tools {
+    gap: 0;
+    margin-left: 8px;
+  }
+
+  .bar-actions {
+    gap: 0;
+    margin-left: 0;
+  }
+
+  .bar-tools .bar-icon-btn,
+  .bar-actions .bar-icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .detail-bar-counter {
+    padding-left: 3px;
+    padding-right: 3px;
+  }
+}
+
+/* ============================================================
+   工具弹窗 · Apple 风格重构（2026-12-09）
+   三个分组卡片（清理 / 按主页链接入库 / 反查作者主页）；
+   动作钮为 24px tinted 次级钮，清理用红字破坏性色，强调色只跟随焦点行。
+   令牌全部沿用现有 --ui-* / --dy-*，不新增颜色、字号、圆角。
+   结构与类名见 options.html #toolDialogTemplate。
+   ============================================================ */
+
+/* ---------- 弹窗内边距 + 内容区底色 ----------
+   分组卡片（surface）必须落在比它低一档的底色上才成立：浅色=白卡压浅灰、
+   深色=#2c2c2e 卡压 #1c1c1e。弹窗自身是 elevated，若不给 body 换底，
+   卡片与弹窗同色，只剩发丝线。换底后 body 的直角会顶破 16px 圆角：
+   给弹窗裁一刀 + body 底角跟弧 */
+.dy-dialog:has(.tool-panel) {
+  overflow: hidden;
+}
+
+/* 标题与正文左缘对齐：header 默认左右 8px，body 已提到 20px，差 12px 会看出来。
+   只补左侧；右侧关闭钮仍是 8px（32px 圆钮 + 24px 图标，视觉内缩 12px） */
+.dy-dialog:has(.tool-panel) .dy-dialog-header {
+  padding-left: 20px;
+}
+
+.dy-dialog-body:has(> .tool-panel) {
+  padding: 16px 20px 18px;
+  border-radius: 0 0 calc(var(--ui-r-2xl) - 1px) calc(var(--ui-r-2xl) - 1px);
+  background: var(--ui-bg-canvas);
+}
+
+/* ---------- 分组：macOS 系统设置式的 inset grouped list ---------- */
+.tool-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.tool-section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 分区标题：12px 次要色 + 600（中文不做字距，也不大写） */
+.tool-sec-title {
+  margin: 0 2px 6px;
+  color: var(--ui-label-3);
+  font-size: var(--dy-fs-meta);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+/* 分区脚注：把原来每行重复的一句话收成一句 */
+.tool-sec-note {
+  margin: 6px 2px 0;
+  color: var(--ui-label-3);
+  font-size: var(--dy-fs-caption);
+  line-height: 1.5;
+}
+
+/* 卡片：发丝描边 + 10px 圆角，内部靠 1px 分隔线切行 */
+.tool-card {
+  border: 1px solid var(--ui-separator);
+  border-radius: var(--ui-r-lg);
+  background: var(--ui-bg-surface);
+}
+
+.tool-row {
+  position: relative;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 14px;
+}
+
+/* 分隔线两端内缩 14px（与行内边距对齐，不切到圆角） */
+.tool-card > .tool-row + .tool-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 14px;
+  left: 14px;
+  height: 1px;
+  background: var(--ui-separator);
+}
+
+/* 说明型行（清理）：标题 + 副标题堆叠，右侧动作钮垂直居中 */
+.tool-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tool-row-label {
+  color: var(--ui-label);
+  font-size: var(--dy-fs-body);
+  line-height: 1.3;
+}
+
+.tool-row-sub {
+  color: var(--ui-label-3);
+  font-size: var(--dy-fs-meta);
+  line-height: 1.3;
+}
+
+/* 输入型行（入库 / 反查）：固定 64px 标签列，让三条输入框左缘对齐 */
+.tool-row-label-fixed {
+  flex: none;
+  width: 64px;
+  color: var(--ui-label-2);
+  font-size: var(--dy-fs-meta);
+}
+
+/* ---------- 文本输入：28 高、无边框填充、3px 焦点环 ---------- */
+.tool-field {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ui-r-sm);
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+  font-family: inherit;
+  font-size: var(--dy-fs-body);
+  outline: none;
+  transition: background var(--dy-transition), box-shadow var(--dy-transition);
+}
+
+.tool-field::placeholder {
+  color: var(--ui-label-3);
+}
+
+.tool-field:hover {
+  background: var(--ui-fill-2);
+}
+
+.tool-field:focus {
+  background: var(--ui-fill-2);
+  box-shadow: 0 0 0 3px var(--ui-accent-soft);
+}
+
+.tool-field:disabled {
+  opacity: 0.45;
+}
+
+/* ---------- 行内动作钮：24 高 tinted 次级按钮，全弹窗同宽 ---------- */
+.tool-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-r-sm);
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+  font-family: inherit;
+  font-size: var(--dy-fs-body);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dy-transition), color var(--dy-transition), opacity var(--dy-transition);
+}
+
+.tool-action:hover:not(:disabled) {
+  background: var(--ui-fill-2);
+}
+
+.tool-action:active:not(:disabled) {
+  background: var(--ui-fill-3);
+}
+
+.tool-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 破坏性动作：红字不填色（HIG：破坏性只染文字，不抢主色） */
+.tool-action-danger {
+  color: var(--ui-red-text);
+}
+
+.tool-action-danger:hover:not(:disabled) {
+  background: var(--ui-red-soft);
+  color: var(--ui-red-text);
+}
+
+/* 强调色只跟随焦点：行被激活时该行按钮才变成 tinted accent，
+   全弹窗同一时刻最多一个蓝，取代原来 7 个实心蓝 */
+.tool-row:focus-within .tool-action:not(.tool-action-danger):not(:disabled) {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent-text);
+}
+
+/* busy 态：文字隐去、原位转圈，宽度不跳（替代「查询中…」撑宽按钮） */
+.tool-action.is-busy {
+  position: relative;
+  color: transparent;
+  pointer-events: none;
+}
+
+/* busy 不降透明度：转圈本身是弱色，再乘 0.5 会看不清 */
+.tool-action.is-busy:disabled {
+  opacity: 1;
+}
+
+.tool-action.is-busy::after {
+  content: "";
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--ui-label-3);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: tool-spin 0.7s linear infinite;
+}
+
+@keyframes tool-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-action.is-busy::after {
+    animation-duration: 2s;
+  }
+}
+
+/* ---------- 反查结果：作为「反查」卡片的最后一行，不再是独立方框 ---------- */
+/* 根节点沿用 .import-result（JS querySelector 不变），只换外观 */
+.import-result.hidden {
+  display: none;
+}
+
+.import-result-link {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-accent-text);
+  font-size: var(--dy-fs-meta);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-result-link:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 窄窗口：标签独占一行，输入框与按钮同排 ---------- */
+@media (max-width: 520px) {
+  .tool-row {
+    flex-wrap: wrap;
+  }
+
+  .tool-row-text,
+  .tool-row-label-fixed {
+    flex: 1 0 100%;
+    width: auto;
+  }
+
+  .tool-field {
+    flex: 1 1 auto;
+  }
 }
