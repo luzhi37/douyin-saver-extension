@@ -98,14 +98,15 @@ class DataTools {
       // 以文件时间兜底，避免「无戳=永久最旧」被本地无条件压制
       const fileAt = Date.parse(data.exportedAt) || 0;
       if (CONFIG.AUTHOR_RECORD_DOMAINS.includes(domain)) {
+        // 导入只按字段合并 upsert，不做「文件里没有即丢失」的结论计算（lost:false 跳过全表键集差与 total count）
         const result = await domainStore.mergeAndSaveAuthors(domain, items, {
           source: "import",
           fileAt,
-          lost: domain !== CONFIG.STORAGE_KEYS.CANDIDATES,
+          lost: false,
         });
-        // 作者域导入响应不携带逐条 written/addedIds：万级导入会把整批记录再 clone 回 options
-        const { written, addedIds, ...counts } = result;
-        sendResponse({ ok: true, ...counts });
+        // 作者域导入只回传前端消费的计数字段；invalid 统计无 uid 的坏条目（与 mergeAndSaveAuthors 过滤口径一致）
+        const invalid = items.filter((a) => !a || !a.uid).length;
+        sendResponse({ ok: true, added: result.added, updated: result.updated, invalid });
         return;
       }
       // 作品型三域：登记任务坞（importData）——分块落库是长循环，暂停/取消/队列互斥
@@ -176,20 +177,43 @@ class DataTools {
   // options 只顺序拼接三段文本成 Blob 下载——格式知识全部留在 SW，options 不解析不 stringify。
   // 文件与旧版 JSON.stringify(…, null, 2) 输出逐字节一致（schemaVersion 2，同版文件可互导）
   async exportStart(domain, sendResponse) {
+    this.#sweepExportSessions();
+    const session = await this.#createExportSession(domain);
+    const exportId = crypto.randomUUID();
+    this.#exportSessions.set(exportId, session);
+    sendResponse({ ok: true, exportId, total: session.keys.length, header: session.header, footer: session.footer });
+  }
+
+  // 进程内整域导出（自动备份用，见 docs/08 §9）：不过消息通道，把会话的头 / 记录块 / 尾
+  // 逐段交给 onChunk。与 EXPORT_DATA + EXPORT_CHUNK 同一套键快照与序列化，备份文件因此
+  // 与手动导出逐字节同构（同版文件可互导）。返回键快照条数（= 文件记录数上界）
+  async exportDomain(domain, onChunk) {
+    const session = await this.#createExportSession(domain);
+    onChunk(session.header);
+    let offset = 0;
+    while (offset < session.keys.length) {
+      const { text, taken } = await this.#buildExportFragment(session, offset);
+      if (text) onChunk(text);
+      offset += taken;
+    }
+    onChunk(session.footer);
+    return session.keys.length;
+  }
+
+  // 导出会话：键快照 + header/footer 文本。header/footer 公式与整体 stringify 逐字节
+  // 一致，含空域特例（无记录时 "itemKey": [] 内联，footer 不再带 "],"）；记录体由
+  // #buildExportFragment 补齐在二者之间
+  async #createExportSession(domain) {
     const cfg = DOMAIN_CONFIG[domain];
     const keys = await storage.getAllKeys(cfg.storeName);
     const groups = await storage.getGroups(cfg.groupsName);
     const def = domainStore.defaultGroups(domain);
-    this.#sweepExportSessions();
-    const exportId = crypto.randomUUID();
-    this.#exportSessions.set(exportId, { domain, keys, emitted: false, createdAt: Date.now() });
-    // header/footer 公式与整体 stringify 逐字节一致，含空域特例（无记录时 "itemKey": []
-    // 内联，footer 不再带 "],"）；记录体由 exportChunk 补齐在二者之间
+    // 组数组从 0 层缩进抬到根对象键层（2 空格）
     const groupsText = JSON.stringify(utils.normalizeGroups(groups.length ? groups : def), null, 2)
-      .replaceAll("\n", "\n  "); // 组数组从 0 层缩进抬到根对象键层（2 空格）
+      .replaceAll("\n", "\n  ");
     const header = `{\n  "schemaVersion": 2,\n  "domain": ${JSON.stringify(domain)},\n  "exportedAt": ${JSON.stringify(new Date().toISOString())},\n  ${JSON.stringify(cfg.itemKey)}: ${keys.length ? "[\n" : "[]"}`;
     const footer = `${keys.length ? "\n  ]" : ""},\n  "groups": ${groupsText}\n}`;
-    sendResponse({ ok: true, exportId, total: keys.length, header, footer });
+    return { domain, keys, header, footer, emitted: false, createdAt: Date.now() };
   }
 
   async exportChunk(msg, sendResponse) {

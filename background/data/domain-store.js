@@ -2,6 +2,10 @@
 
 import { CONFIG, DOMAIN_CONFIG, utils } from "../core.js";
 import { storage } from "./storage.js";
+import {
+  isInaccessibleAuthorCalibrateStatus,
+  normalizeAuthorCalibrateStatus,
+} from "../../shared/author-status.js";
 
 // ---------- DomainStore ----------
 // 域存储的封装：store/group 名解析、合并落库（三作品型域通用 + 作者域专用计数保护）。
@@ -36,20 +40,40 @@ function isSameValue(a, b) {
 // 借下一次合并一次性补写自愈。用于跳过「内容无变化的重复落库」。
 // 四个调用点（mergeAndSave / patchWorks / patchAuthors / mergeAndSaveAuthors）均已保证
 // old 非空后才调用。
+// 两段 Object.keys 循环直接查值（不再为每条记录建 Set + 展开两份键数组：万级导入合并时
+// 每条记录 2 次 Set + 4 个临时数组分配，是落库路径的主要 GC 噪声）
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function isSameRecord(a, b) {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const k of keys) {
+  const aKeys = Object.keys(a);
+  for (let i = 0; i < aKeys.length; i++) {
+    const k = aKeys[i];
     if (!isSameValue(a[k], b[k])) return false;
+  }
+  const bKeys = Object.keys(b);
+  for (let i = 0; i < bKeys.length; i++) {
+    const k = bKeys[i];
+    if (hasOwn(a, k)) continue;
+    if (!isSameValue(undefined, b[k])) return false;
   }
   return true;
 }
 
 // 内容是否等价：只比内容字段（排除分组/顺序/两个戳），用于判定 updatedAt 是否推进
 function isContentSame(a, b) {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const k of keys) {
+  const aKeys = Object.keys(a);
+  for (let i = 0; i < aKeys.length; i++) {
+    const k = aKeys[i];
     if (NON_CONTENT_KEYS.has(k)) continue;
     if (!isSameValue(a[k], b[k])) return false;
+  }
+  const bKeys = Object.keys(b);
+  for (let i = 0; i < bKeys.length; i++) {
+    const k = bKeys[i];
+    if (NON_CONTENT_KEYS.has(k) || hasOwn(a, k)) continue;
+    if (!isSameValue(undefined, b[k])) return false;
   }
   return true;
 }
@@ -348,11 +372,25 @@ class DomainStore {
         const adoptGroup =
           Boolean(old) && Boolean(incomingGroupId) && incomingGroupAt > 0
           && (localGroupAt === 0 || incomingGroupAt > localGroupAt);
+        // 校准状态（calibrateStatus/calibrateDetail/calibratedAt）只能在来值自带状态时覆盖，
+        // 否则保留旧记录：常规关注同步/旧备份都不携带这些字段，不能把校准结论冲掉；
+        // 两侧都没有时不落键（避免升级后首次扫描把整域误判为 changed）
+        const baseStatus = normalizeAuthorCalibrateStatus(base.calibrateStatus);
+        const calibrateStatus = baseStatus || normalizeAuthorCalibrateStatus(old?.calibrateStatus);
+        const calibrateDetail = baseStatus
+          ? String(base.calibrateDetail || "")
+          : String(old?.calibrateDetail || "");
+        const calibratedAt = Number(base.calibratedAt) > 0
+          ? Number(base.calibratedAt)
+          : Number(old?.calibratedAt) || 0;
+        // 来值自带账号级不可见状态时，计数/日期与落库口径一致写 0（不复活旧值）；
+        // 常规同步/旧备份不带状态，仍走 >0 保护保留旧计数
+        const baseInaccessible = isInaccessibleAuthorCalibrateStatus(baseStatus);
         const merged = {
           ...base,
           // 计数仅由校准更新：常规列表同步携带的 0 不覆盖已校准旧值；校准结果/导入快照 >0 时正常写入
-          awemeCount: base.awemeCount > 0 ? base.awemeCount : old?.awemeCount || 0,
-          lastUpdateAt: base.lastUpdateAt > 0 ? base.lastUpdateAt : old?.lastUpdateAt || 0,
+          awemeCount: baseInaccessible ? 0 : base.awemeCount > 0 ? base.awemeCount : old?.awemeCount || 0,
+          lastUpdateAt: baseInaccessible ? 0 : base.lastUpdateAt > 0 ? base.lastUpdateAt : old?.lastUpdateAt || 0,
           uid,
           // 分组本地优先（含任务期间的用户移动）；仅新记录或文件整理戳更新时采用来值
           groupId: String(
@@ -365,6 +403,11 @@ class DomainStore {
           // 戳序：既有记录保留旧值；新记录取 stamps（分块路径跨块一致），缺省回落块内序
           savedAt: old?.savedAt ?? stamps?.get(uid) ?? baseTime - i,
         };
+        if (calibrateStatus || calibrateDetail || calibratedAt) {
+          merged.calibrateStatus = calibrateStatus;
+          merged.calibrateDetail = calibrateDetail;
+          merged.calibratedAt = calibratedAt;
+        }
         let nextAt;
         if (!old) nextAt = incomingAt || baseTime;
         else if (isContentSame(merged, old)) nextAt = collect ? localAt : localAt || incomingAt;

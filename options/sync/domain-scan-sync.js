@@ -1,17 +1,17 @@
-// ---------- DomainScanSync（点赞/收藏域同步） ----------
+// ---------- DomainScanSync（点赞/收藏域扫描） ----------
 import { config, services } from '../core.js';
 import { dialog } from '../components/dialog.js';
 import { taskDock } from '../components/task-dock.js';
 import { batch } from '../data/batch.js';
 
-// ---------- 点赞/收藏域同步（DomainScanSync） ----------
+// ---------- 点赞/收藏域扫描（DomainScanSync） ----------
 // 扫描结果由 background 直接合并落库 + 丢失检测；本类只负责登记任务坞、收口后置处理。
 class DomainScanSync {
   // 从点击到登记期间的防重入（isIndependentMode/findSecUid 为异步，双击窗口内不重复排队）；
   // 按域独立，避免点赞扫描的启动窗口误挡收藏扫描
   #startingDomains = new Set();
 
-  async syncDomain(domain) {
+  async scanDomain(domain) {
     // B6 队列：同域去重（扫描进行中/暂停中不再重复排队），跨域任务正常入队
     if (this.#startingDomains.has(domain) || taskDock.isDomainBusy(domain)) {
       taskDock.expand();
@@ -41,12 +41,12 @@ class DomainScanSync {
       });
       if (result.bindFailed) return false;
       if (result.error) {
-        dialog.showToast(`同步${config.DOMAINS_META[domain].label}失败：${result.error}`, "error");
+        dialog.showToast(`扫描${config.DOMAINS_META[domain].label}失败：${result.error}`, "error");
         return false;
       }
       return true;
     } catch (err) {
-      dialog.showToast(`同步失败：${err.message || String(err)}`, "error");
+      dialog.showToast(`扫描失败：${err.message || String(err)}`, "error");
       return false;
     } finally {
       this.#startingDomains.delete(domain);
@@ -58,7 +58,7 @@ class DomainScanSync {
   #onDone(domain, msg) {
     if (msg.error !== "NO_SIGNATURE") return;
     const url = config.URL_USER_SELF + (domain === "favorites" ? config.URL_FAVORITE_TAB : config.URL_COLLECTION_TAB);
-    dialog.showNoSignatureDialog(url, config.DOMAINS_META[domain].label, `同步${config.DOMAINS_META[domain].label}列表`);
+    dialog.showNoSignatureDialog(url, config.DOMAINS_META[domain].label, `扫描${config.DOMAINS_META[domain].label}列表`);
   }
 
   // 丢失条目移入本域「稍后删除」分组（分组按需创建，与关注域 moveLostFollowings 同款；

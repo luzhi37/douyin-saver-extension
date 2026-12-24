@@ -40,7 +40,6 @@
 - 只认 `schemaVersion: 2`；v1 的 `likes` / `favorites` 键位已废弃，旧文件返回 `IMPORT_SCHEMA_UNSUPPORTED`。
 - `domain` 必须和当前导入域严格匹配，不能靠 `itemKey` 撞名。
 - 记录数组的键由 `itemKey` 决定：`works` / `favorites` / `collections` / `followings` / `candidates`。
-- 回顾域不参与导入导出。
 
 ## 3. 导出：会话式分块
 
@@ -81,6 +80,8 @@
 导出不登记任务、不参与 `BUSY`、不广播 `STORE_CHANGED`。管理页把导出显示为本地任务，只是为了展示传输进度。
 
 ## 4. 导入：小文件与大文件
+
+自动备份落盘的是 `.json.gz`（§1 格式 JSON 的 gzip 压缩）：options 按 gzip 魔数（`1F 8B`）识别，用原生 `DecompressionStream("gzip")` 解压回 JSON 文本后，走与手动导出 `.json` 完全相同的导入管线；下面的阈值按解压后的字符数判定。
 
 ### 4.1 小文件
 

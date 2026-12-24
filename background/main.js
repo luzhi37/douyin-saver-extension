@@ -6,13 +6,14 @@ import { independentClient } from "./identity/independent-client.js";
 import { favoriteGuard } from "./identity/favorite-guard.js";
 import { tabBridge } from "./identity/tab-bridge.js";
 import { worksHandlers, followingsHandlers, favoritesHandlers, collectionsHandlers, candidatesHandlers } from "./data/domain-handlers.js";
-import { reviewHandlers } from "./data/review-handlers.js";
 import { groups } from "./data/groups.js";
 import { dataTools } from "./data/data-tools.js";
 import { scanTasks } from "./tasks/scan-tasks.js";
 import { independentTasks } from "./tasks/independent-tasks.js";
 import { taskRegistry, PORT_NAME } from "./tasks/task-registry.js";
 import { storage } from "./data/storage.js";
+import { backupManager } from "./data/backup.js";
+import { SOURCE_DOMAINS } from "../shared/domains.js";
 
 // 作品型三域 GET 的公共分页参数（消息载荷投影，字段名与 GET_* 协议一致）
 const pagingOf = (m) => ({
@@ -23,6 +24,17 @@ const pagingOf = (m) => ({
   sort: m.sort,
   direction: m.direction,
 });
+
+// 作品型三域处理器：校准取键/分流移动按 domain 分发（缺省 works）
+const WORK_HANDLERS = Object.freeze({
+  [CONFIG.STORAGE_KEYS.WORKS]: worksHandlers,
+  [CONFIG.STORAGE_KEYS.FAVORITES]: favoritesHandlers,
+  [CONFIG.STORAGE_KEYS.COLLECTIONS]: collectionsHandlers,
+});
+const workHandlersOf = (domain) => {
+  const key = domain || CONFIG.STORAGE_KEYS.WORKS;
+  return Object.prototype.hasOwnProperty.call(WORK_HANDLERS, key) ? WORK_HANDLERS[key] : null;
+};
 
 // ---------- App ----------
 // 初始化 + 消息路由（吸收原 route 内全部分支）
@@ -91,7 +103,15 @@ class App {
     // 时新 SW 实例按编译期默认值重建 CONFIG，面板已保存的时延/超时/批量/重试参数
     // 会静默失效。这里异步启动、不阻塞消息路由；极早期到达的消息仍可能读到编译期
     // 默认值，reload 完成后即恢复。
-    runtimeConfig.reload().catch((e) => console.warn("[DY] runtimeConfig reload failed:", e.message));
+    // 自动备份：存储层写通知 → 脏标记。恢复（读欠账、丢库检测）排在运行参数之后——
+    // 排程用到设置里的安静期，先读配置再排
+    storage.setWriteListener((storeName, kind) => backupManager.markDirty(storeName, kind));
+    // 自动备份长任务避让：同域仍有非终态任务（QUEUED / RUNNING / PAUSED）时不自动落盘
+    backupManager.setDomainBusyProbe((domain) => taskRegistry.isBusy(domain));
+    runtimeConfig
+      .reload()
+      .catch(() => {})
+      .finally(() => backupManager.resume().catch((e) => console.warn("[DY] backup resume failed:", e.message)));
   }
 
   // 双模路由样板：独立模式优先；两分支以闭包传入，保持各自调用参数不变。
@@ -122,14 +142,17 @@ class App {
       // —— 作品型三域 ——
       SAVE_WORKS: (m, r) => worksHandlers.save(m.works, r),
       GET_WORKS: (m, r) => worksHandlers.get(pagingOf(m), r),
-      // 作品域主键集（导航轨「校准」用）：带具体 groupId 时只取该分组（"all" 视为整域，
+      // 作品型三域主键集（顶栏「校准」用）：带具体 groupId 时只取该分组（"all" 视为整域，
       // 走 groupId 索引）；不带则全库。getAllKeys 不物化记录，由 options 交给 SYNC_WORKS 逐条重取详情。
+      // domain 缺省 works；点赞/收藏域同一套链路。
       // 带 sort（saved / authorCount）+ direction + limit 时改走「按当前网格排序取前 N 条」：
       // 校准批次选择跟随用户看到的排序（保存时间升/降、作品数升/降），而不是主键原序
       GET_WORK_IDS: async (m, r) => {
+        const handlers = workHandlersOf(m.domain);
+        if (!handlers) return r({ error: "BAD_DOMAIN" });
         if (m.sort === "saved" || m.sort === "authorCount") {
           const limit = Number(m.limit) > 0 ? Math.floor(Number(m.limit)) : Number.MAX_SAFE_INTEGER;
-          const payload = await worksHandlers.readOrderedKeys({
+          const payload = await handlers.readOrderedKeys({
             groupId: m.groupId,
             sort: m.sort,
             direction: m.direction,
@@ -140,8 +163,8 @@ class App {
         const scoped = m.groupId && m.groupId !== "all";
         const ids = (
           scoped
-            ? await worksHandlers.getAllKeysByGroup(m.groupId)
-            : await worksHandlers.getAllKeys()
+            ? await handlers.getAllKeysByGroup(m.groupId)
+            : await handlers.getAllKeys()
         ).map(String);
         r({ ok: true, ids });
       },
@@ -151,9 +174,12 @@ class App {
       DELETE_FAVORITES: (m, r) => favoritesHandlers.delete(m.awemeIds, r),
       DELETE_COLLECTIONS: (m, r) => collectionsHandlers.delete(m.awemeIds, r),
       MOVE_WORKS: (m, r) => worksHandlers.move(m.awemeIds, m.targetGroupId, r),
-      // 校准分流：一次事务把「通过」「失效」两组分别移到「校准通过」「稍后删除」
-      MOVE_WORKS_SPLIT: (m, r) =>
-        worksHandlers.moveSplit(
+      // 校准分流：一次事务把「通过」「失效」两组分别移到「校准通过」「稍后删除」。
+      // domain 缺省 works；点赞/收藏校准按同一语义在自己的域内移动
+      MOVE_WORKS_SPLIT: (m, r) => {
+        const handlers = workHandlersOf(m.domain);
+        if (!handlers) return r({ ok: false, error: "BAD_DOMAIN" });
+        return handlers.moveSplit(
           {
             successIds: m.successIds,
             successGroupId: m.successGroupId,
@@ -162,9 +188,26 @@ class App {
             sourceGroupId: m.sourceGroupId,
           },
           r,
-        ),
+        );
+      },
       MOVE_FAVORITES: (m, r) => favoritesHandlers.move(m.awemeIds, m.targetGroupId, r),
       MOVE_COLLECTIONS: (m, r) => collectionsHandlers.move(m.awemeIds, m.targetGroupId, r),
+      // 作品型三域存在性一次判定（详情三态按钮 / 侧栏每页）：单只读事务跨三表 getKey
+      // 直取主键，不物化记录；响应按域分列命中主键数组（GET_WORKS_BY_IDS 的三域合批版）
+      GET_WORK_PRESENCE: async (m, r) => {
+        const keys = (Array.isArray(m.ids) ? m.ids : []).map(String);
+        const found = await storage.getExistingKeysMulti(
+          [CONFIG.STORAGE_KEYS.WORKS, CONFIG.STORAGE_KEYS.FAVORITES, CONFIG.STORAGE_KEYS.COLLECTIONS],
+          keys,
+        );
+        const pick = (storeName) => (found[storeName] || []).map(String);
+        r({
+          ok: true,
+          works: pick(CONFIG.STORAGE_KEYS.WORKS),
+          favorites: pick(CONFIG.STORAGE_KEYS.FAVORITES),
+          collections: pick(CONFIG.STORAGE_KEYS.COLLECTIONS),
+        });
+      },
       // 按 id 集判定存在性（侧栏/详情三域批量判据）：域由消息指定，只读主键
       GET_WORKS_BY_IDS: async (m, r) => {
         const handlers = {
@@ -175,35 +218,43 @@ class App {
         if (!handlers) return r({ error: "BAD_DOMAIN" });
         return handlers.getByIds(m.ids, r);
       },
-      // 随机回顾抽样（五域通用）：只按主键抽样 + 主键批量取记录，不物化整域
-      GET_RANDOM_RECORDS: async (m, r) => {
-        const handlers = {
-          [CONFIG.STORAGE_KEYS.WORKS]: worksHandlers,
-          [CONFIG.STORAGE_KEYS.FAVORITES]: favoritesHandlers,
-          [CONFIG.STORAGE_KEYS.COLLECTIONS]: collectionsHandlers,
-          [CONFIG.STORAGE_KEYS.FOLLOWINGS]: followingsHandlers,
-          [CONFIG.STORAGE_KEYS.CANDIDATES]: candidatesHandlers,
-        }[m.domain];
-        if (!handlers) return r({ error: "BAD_DOMAIN" });
-        return handlers.pickRandom({ groupId: m.groupId, count: m.count, excludeIds: m.excludeIds }, r);
-      },
-
-      // —— 回顾域（只持久化批次引用）——
-      GET_REVIEW: (m, r) => reviewHandlers.get(m.groupId, r),
-      SAVE_REVIEW_BATCH: (m, r) =>
-        reviewHandlers.saveBatch(m.sourceDomain, m.sourceIds, m.groupId, r, m.mode),
-      DELETE_REVIEW: (m, r) => reviewHandlers.deleteBySource(m.sourceDomain, m.sourceIds, r),
-      MOVE_REVIEW: (m, r) => reviewHandlers.moveBySource(m.sourceDomain, m.sourceIds, m.targetGroupId, r),
+      // 侧栏作者头「入库分布」：作品域内该作者在各分组的记录数（只读索引 count，不物化记录）
+      GET_AUTHOR_WORK_GROUPS: (m, r) => worksHandlers.getAuthorWorkGroupCounts(m.uid, r),
 
       // —— 授权域：关注（账号原生镜像）/ 候选（扩展自建池）——
       // 关注域无 SAVE_*：扫描落库由 background createScanWriter 承接（options 侧无发送方）
       GET_FOLLOWINGS: (m, r) => followingsHandlers.get({ groupId: m.groupId }, r),
       DELETE_FOLLOWINGS: (m, r) => followingsHandlers.delete(m.uids, r),
       MOVE_FOLLOWINGS: (m, r) => followingsHandlers.move(m.uids, m.targetGroupId, r),
-      SAVE_CANDIDATES: (m, r) => candidatesHandlers.save(m.candidates, r),
+      // 关注域校准分流：与 MOVE_CANDIDATES_SPLIT 同语义（通过 →「校准通过」、账号级不可见 →「稍后删除」），
+      // 一次事务两组移动，主键为 uid
+      MOVE_FOLLOWINGS_SPLIT: (m, r) =>
+        followingsHandlers.moveSplit(
+          {
+            successIds: m.successIds,
+            successGroupId: m.successGroupId,
+            invalidIds: m.invalidIds,
+            invalidGroupId: m.invalidGroupId,
+            sourceGroupId: m.sourceGroupId,
+          },
+          r,
+        ),
       GET_CANDIDATES: (m, r) => candidatesHandlers.get({ groupId: m.groupId }, r),
       DELETE_CANDIDATES: (m, r) => candidatesHandlers.delete(m.uids, r),
       MOVE_CANDIDATES: (m, r) => candidatesHandlers.move(m.uids, m.targetGroupId, r),
+      // 候选域校准分流：与 MOVE_WORKS_SPLIT 同语义（通过 →「校准通过」、账号级不可见 →「稍后删除」），
+      // 一次事务两组移动，主键为 uid
+      MOVE_CANDIDATES_SPLIT: (m, r) =>
+        candidatesHandlers.moveSplit(
+          {
+            successIds: m.successIds,
+            successGroupId: m.successGroupId,
+            invalidIds: m.invalidIds,
+            invalidGroupId: m.invalidGroupId,
+            sourceGroupId: m.sourceGroupId,
+          },
+          r,
+        ),
       // 作者域成员资格主键集：两域主键并行直取（keyPath=uid），不物化记录
       GET_AUTHOR_UID_SETS: async (m, r) => {
         const [followings, candidates] = await Promise.all([
@@ -222,14 +273,27 @@ class App {
         ]);
         r({ ok: true, followings: following || null, candidates: candidate || null });
       },
-      // 侧栏对账上调总数回写作者域（关注/候选两域专用）：字段级只上调补丁，不广播
-      PATCH_AUTHOR_COUNT: (m, r) => {
-        const handlers = {
-          [CONFIG.STORAGE_KEYS.FOLLOWINGS]: followingsHandlers,
-          [CONFIG.STORAGE_KEYS.CANDIDATES]: candidatesHandlers,
-        }[m.domain];
-        if (!handlers) return r({ error: "BAD_DOMAIN" });
-        return handlers.patchAuthorCount(m.uid, m.awemeCount, r);
+      // 侧栏作者头学到的作者统计回写（关注/候选两域）：作品型三域没有作者记录，
+      // 打开作者作品栏时把 profile 权威作品数与首屏最近发布时间补进作者域既有记录——
+      // 两域并行 update-only、只增不减，见 docs/07-options-ui.md「侧栏」
+      PATCH_AUTHOR_STATS: async (m, r) => {
+        const uid = String(m.uid || "");
+        const stats = {
+          awemeCount: Math.floor(Number(m.awemeCount) || 0),
+          lastUpdateAt: Math.floor(Number(m.lastUpdateAt) || 0),
+        };
+        if (!uid || (stats.awemeCount <= 0 && stats.lastUpdateAt <= 0)) {
+          return r({ error: "BAD_PARAMS" });
+        }
+        const [followings, candidates] = await Promise.all([
+          followingsHandlers.patchAuthorStats(uid, stats),
+          candidatesHandlers.patchAuthorStats(uid, stats),
+        ]);
+        await Promise.all([
+          followingsHandlers.broadcastAuthorPatch(followings),
+          candidatesHandlers.broadcastAuthorPatch(candidates),
+        ]);
+        r({ ok: true, patched: followings.patched + candidates.patched });
       },
       // 单条记录状态（抖音标签页保存按钮角标）：只查主键，不反序列化整条 Work/作者档案
       GET_RECORD_STATUS: async (m, r) => {
@@ -273,6 +337,26 @@ class App {
         return dataTools.reset(m.domain, r);
       },
 
+      // —— 自动备份（docs/08 §9）：只读库，不登记任务、不参与 BUSY ——
+      // BACKUP_RUN 同步等到本轮结束才应答（管理页据此提示结果）；进行中再点返回同一轮
+      BACKUP_RUN: (m, r) => {
+        const domains = m.domain ? [String(m.domain)] : null;
+        if (domains && !SOURCE_DOMAINS.includes(domains[0])) return r({ error: "BAD_DOMAIN" });
+        if (!CONFIG.BACKUP.ENABLED) return r({ ok: false, error: "BACKUP_DISABLED" });
+        return backupManager.run({ force: true, domains }).then((result) => r({ ok: true, ...result }));
+      },
+      BACKUP_GET_STATE: async (m, r) => r({ ok: true, ...(await backupManager.getState()) }),
+      // 解除某域的丢库暂停（「已处理」）；条数自行恢复时 background 也会自动解除
+      BACKUP_ACK_LOST: async (m, r) => {
+        await backupManager.ackLost(String(m.domain || ""));
+        r({ ok: true });
+      },
+      // 输出目录变更（设置页选择 / 恢复默认 / 重新授权）：清退避并把各域标脏备一轮
+      BACKUP_OUTPUT_CHANGED: async (m, r) => {
+        await backupManager.onOutputDirChanged();
+        r({ ok: true, ...(await backupManager.getState()) });
+      },
+
       // —— 扫描 / 校准 / 双模长任务 ——
       FETCH_FOLLOWING: (m, r) =>
         this.#byMode(() => independentTasks.fetchFollowing(m.secUid, r, m.taskId), () => scanTasks.fetchFollowing(m.secUid, r, m.taskId)),
@@ -289,10 +373,11 @@ class App {
         ),
       FETCH_COLLECTION: (m, r) =>
         this.#byMode(() => independentTasks.fetchCollection(m.persist, r, m.taskId), () => scanTasks.fetchCollection(m.persist, r, m.taskId)),
+      // 作品详情校准：domain 缺省 works（点赞/收藏域只换落库表与任务 kind）
       SYNC_WORKS: (m, r) =>
         this.#byMode(
-          () => independentTasks.syncWorks(m.awemeIds, r, m.taskId),
-          () => scanTasks.syncWorks(m.awemeIds, r, m.taskId),
+          () => independentTasks.syncWorks(m.domain, m.awemeIds, r, m.taskId),
+          () => scanTasks.syncWorks(m.domain, m.awemeIds, r, m.taskId),
         ),
       FETCH_WORKS_PAGE: (m, r) =>
         this.#byMode(
@@ -352,6 +437,18 @@ class App {
       GET_CACHE_TIMES: (m, r) => credentials.getCacheTimes(r),
       GET_FAVORITE_GUARD: (m, r) => favoriteGuard.getInfo(r),
       REFRESH_FAVORITE_GUARD: (m, r) => favoriteGuard.refresh(r),
+      // 页面材料就绪主动推送（打开抖音标签页自动刷新四项签名材料）：与手动刷新共用
+      // favorite-guard 的归一化/派生/落库；缺料/过期推送静默忽略，仍可手动刷新兜底
+      PUSH_FAVORITE_GUARD: async (m, r) => {
+        const info = await favoriteGuard.push(m.payload);
+        r({ ok: true, captured: !!info });
+      },
+      // 页面请求 query 里的 msToken 主动推送：不依赖 bytedance.com Cookie 读取权限，
+      // 打开抖音页即可把当前会话的真 token 落库（source=page）。
+      PUSH_MSTOKEN: async (m, r) => {
+        const captured = await credentials.pushMsToken(m.token);
+        r({ ok: true, captured });
+      },
       RESOLVE_SEC_UID: async (m, r) => {
         const secUid = await independentClient.resolveSelfSecUid();
         r({ ok: !!secUid, secUid });
@@ -372,6 +469,7 @@ class App {
       },
       RELOAD_CONFIG: async (m, r) => {
         await runtimeConfig.reload();
+        backupManager.onConfigChanged();
         r({ ok: true });
       },
     };

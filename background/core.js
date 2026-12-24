@@ -1,9 +1,10 @@
-// background/core.js — 共享基础：全局配置 + 六域映射 + 纯函数 + 格式化 + 运行时配置
+// background/core.js — 共享基础：全局配置 + 五域映射 + 纯函数 + 格式化 + 运行时配置
 
 import { MSSDK_STR_DATA } from "./identity/crypto.js";
 import { BATCH_KINDS, RUNTIME_DEFAULTS, migrateLegacyRuntimeConfig } from "../shared/runtime-defaults.js";
 import {
   GRID_FIRST_PAGE_SIZE,
+  GRID_FIRST_PAGE_SIZE_LIMIT,
   GRID_PAGE_SIZE,
   EXPORT_CHUNK_CHARS,
   TRANSFER_SESSION_TTL,
@@ -167,6 +168,15 @@ const CONFIG = {
       MIN: RUNTIME_DEFAULTS.calibrateCandidatesDelayMin,
       MAX: RUNTIME_DEFAULTS.calibrateCandidatesDelayMax,
     },
+    // 点赞/收藏详情校准：与扫描列表的延迟档分离（校准逐条取详情，一次一条请求）
+    calibrateFavorites: {
+      MIN: RUNTIME_DEFAULTS.calibrateFavoritesDelayMin,
+      MAX: RUNTIME_DEFAULTS.calibrateFavoritesDelayMax,
+    },
+    calibrateCollections: {
+      MIN: RUNTIME_DEFAULTS.calibrateCollectionsDelayMin,
+      MAX: RUNTIME_DEFAULTS.calibrateCollectionsDelayMax,
+    },
   },
   // 批次休息：每个任务 kind 独立一套（互不影响）。SIZE = 累计 API 请求数（扫描/入库
   // 按页计 1、取消按条计 1、校准按一位作者的两个请求计 2）；累计达标后在单元边界
@@ -181,10 +191,12 @@ const CONFIG = {
       },
     ]),
   ),
-  // 校准每批处理量：三个校准任务各自独立（作品 = 一次 SYNC_WORKS 的条目上限；
+  // 校准每批处理量：五个校准任务各自独立（作品/点赞/收藏 = 一次 SYNC_WORKS 的条目上限；
   // 关注/候选 = 一次作者校准的任务上限）。与 BATCH.SIZE（批间休息请求数）语义不同。
   CALIBRATE: {
     WORKS: RUNTIME_DEFAULTS.calibrateRunLimit,
+    FAVORITES: RUNTIME_DEFAULTS.calibrateFavoritesRunLimit,
+    COLLECTIONS: RUNTIME_DEFAULTS.calibrateCollectionsRunLimit,
     FOLLOWINGS: RUNTIME_DEFAULTS.calibrateFollowingsRunLimit,
     CANDIDATES: RUNTIME_DEFAULTS.calibrateCandidatesRunLimit,
   },
@@ -205,6 +217,25 @@ const CONFIG = {
     ID_PREFIX: "custom_",
     DEFAULT_ID: GROUP_IDS.UNCATEGORIZED,
   },
+  // 自动备份（docs/08 §9）：前三项由 runtimeConfig.apply 叠加，其余为固定内部值。
+  // FILE_PREFIX 是备份文件名前缀：备份走页面级下载，只能落在下载目录根部，靠它与手动导出
+  // 文件（<domain>-<日期>.json）区分。LOSS_* 是「疑似丢库」判定——上次备份条数 ≥
+  // LOSS_MIN_COUNT 且现在不足其 LOSS_RATIO 倍即判定；RECOVERY_DELAY_MS 是已暂停域每次
+  // 写入后隔多久复查条数（尾部去抖：每次写入重置计时器，静默满才查，忙时顺延）。RETRY_* 是落盘失败后的退避；
+  // MAX_ATTEMPTS 内失败到顶后停排，等新写入或手动「立即备份」再试，避免坏环境里无间隔空转
+  BACKUP: {
+    ENABLED: RUNTIME_DEFAULTS.backupEnabled,
+    QUIET_MS: RUNTIME_DEFAULTS.backupQuietSec * 1000,
+    KEEP: RUNTIME_DEFAULTS.backupKeep,
+    FILE_PREFIX: "备份-",
+    KEEPALIVE_MS: 20000, // 须短于 SW 空闲回收阈值（对齐 TaskRegistry.QUEUE_KEEPALIVE_MS）
+    LOSS_MIN_COUNT: 20,
+    LOSS_RATIO: 0.5,
+    RECOVERY_DELAY_MS: 2000,
+    RETRY_MS: 5 * 60000,
+    MAX_ATTEMPTS: 6,
+    WRITE_TIMEOUT_MS: 5 * 60000,
+  },
   PAGE: {
     // 页大小键沿用 API 词：FAVORITE=点赞扫描（favorite 端点）、COLLECTION=收藏扫描（listcollection 端点）、POST=作者作品（post 端点）
     FAVORITE: 20,
@@ -212,23 +243,18 @@ const CONFIG = {
     POST: 20,
     FOLLOWING: 20,
     // 网格渐进加载续页大小：keyset 游标串行依赖上一页末键，页间无法并行——吞吐靠加大
-    // 页体摊薄每页固定开销（事务建立 + 消息往返）。默认 1000 条 ≈ 1-2MB/页；设置
-    // 「网格 → 分页」可改（runtimeConfig.gridPageSize），搜索框计数也按此步长增长。
+    // 页体摊薄每页固定开销（事务建立 + 消息往返）。默认 1000 条 ≈ 1-2MB/页；
+    // 2026-12-11 起固定内部值，搜索框计数也按此步长增长。
     GRID: GRID_PAGE_SIZE,
-    // 网格首屏页大小：首帧只等首屏配置条数（默认 600，设置「网格 → 分页」
+    // 网格首屏页大小：首帧只等首屏配置条数（默认 600，设置「性能 → 加载」
     // 可改，runtimeConfig.apply 覆盖；与活动 DOM 上限独立配置），余页继续按 GRID 续传。
     // 万级域切域的首屏等待从「整页千级条的游标读取 + MB 级消息克隆」
     // 降到首屏配置条；keyset 游标 / hasMore / 首页 total 语义不变
     GRID_FIRST: GRID_FIRST_PAGE_SIZE,
   },
-  // 随机回顾去重（方案 A）：跨批次的「已看过」主键窗口，由 background 在抽样时扣除、
-  // 批次落库后追加；去重常开，仅窗口条数可配（值经 runtimeConfig 叠加）
-  REVIEW_DEDUP: {
-    SEEN_MAX: RUNTIME_DEFAULTS.reviewDedupSeenMax,
-  },
   // 作者数排序视图：SW 内存 LRU 上限。stats 模式视图只含 A 条作者排名（不再是 N 个 id）；
-  // legacy 模式（空 uid / 类型混杂旧库）仍为完整内存视图。
-  AUTHOR_VIEW_CACHE_MAX: RUNTIME_DEFAULTS.authorViewCacheMax,
+  // legacy 模式（空 uid / 类型混杂旧库）仍为完整内存视图。固定内部值，2026-12-11 移出设置。
+  AUTHOR_VIEW_CACHE_MAX: 3,
   // 导入分块落库块大小：单事务 10 万级 put 会长时间独占 SW 的 IndexedDB——按块
   // mergeAndSave，块边界即 importData 任务坞 checkpoint（followings 域不分块，记录小单遍即可）
   IMPORT_CHUNK: RUNTIME_DEFAULTS.importChunkSize,
@@ -241,9 +267,9 @@ const CONFIG = {
   EXPORT_BATCH_KEYS,
   // STORE_CHANGED 广播的点变化阈值：changed ≤ UPSERTS_MAX 时携带合并后记录（upserts），
   // options 局部应用；超过则发无载荷广播走整刷收口（批量变化逐条局部更新反而 thrash）。
-  // 设置「网格 → 增量更新」可改，只校验 ≥1 的正整数。
+  // 固定内部值，2026-12-11 移出设置。
   BROADCAST: {
-    UPSERTS_MAX: RUNTIME_DEFAULTS.broadcastUpsertsMax,
+    UPSERTS_MAX: 8,
   },
   WEBID_API: "https://mcs.zijieapi.com/webid",
   WEBID_QUERY: "aid=6383&sdk_version=5.1.18_zip&device_platform=web",
@@ -302,9 +328,8 @@ const CONFIG = {
   ]),
 };
 
-// 六域结构即 shared/domains.js 的事实表；字段名由该模块定义
+// 五域结构即 shared/domains.js 的事实表；字段名由该模块定义
 // （storeName / groupsName / defaultGroups / itemKey / idField / idToString）。
-// 注意 review 另有 idKey = "sourceId"（hydration 后条目键）
 const DOMAIN_CONFIG = DOMAINS;
 
 // ---------- runtimeConfig ----------
@@ -335,7 +360,7 @@ const runtimeConfig = {
         MAX: cfg[kind + "DelayMax"] ?? CONFIG.DELAY[kind].MAX,
       };
     }
-    // 批次休息：9 个任务各自独立，键名 <kind>BatchSize / BatchPauseMin / BatchPauseMax
+    // 批次休息：每个任务 kind 各自独立，键名 <kind>BatchSize / BatchPauseMin / BatchPauseMax
     for (const kind of Object.keys(CONFIG.BATCH)) {
       const cur = CONFIG.BATCH[kind];
       CONFIG.BATCH[kind] = {
@@ -350,48 +375,32 @@ const runtimeConfig = {
       1,
       Math.floor(Number(cfg.scanChunkSize) || CONFIG.SYNC.SCAN_CHUNK),
     );
-    // 网格续页大小跟随 options「网格 → 分页」设置：搜索/筛选结果每读完一页按此
-    // 条数继续追加，搜索框计数也按此步长增长；非法值回落到 GRID_PAGE_SIZE(1000)。
-    const gridPageSize = Number(cfg.gridPageSize);
-    CONFIG.PAGE.GRID =
-      Number.isFinite(gridPageSize) && gridPageSize >= 1
-        ? Math.floor(gridPageSize)
-        : GRID_PAGE_SIZE;
-    // 网格首屏页大小跟随 options「网格 → 分页」设置：首帧只等配置条数，余页仍按
-    // PAGE.GRID 续传；非法值回落到 shared/limits.js 的 GRID_FIRST_PAGE_SIZE(600)。
+    // 网格首屏页大小跟随 options「性能 → 加载」设置：首帧只等配置条数，余页仍按
+    // PAGE.GRID 续传；非法值回落到 shared/limits.js 的 GRID_FIRST_PAGE_SIZE(600)，
+    // 超过上限钳到 GRID_FIRST_PAGE_SIZE_LIMIT——单页物化不能逼近 64MiB 消息边界。
     // 与 gridMountMax 独立：首屏不需要等于活动 DOM 上限。
     const gridFirstPageSize = Number(cfg.gridFirstPageSize);
     CONFIG.PAGE.GRID_FIRST =
       Number.isFinite(gridFirstPageSize) && gridFirstPageSize >= 1
-        ? Math.floor(gridFirstPageSize)
+        ? Math.min(GRID_FIRST_PAGE_SIZE_LIMIT, Math.floor(gridFirstPageSize))
         : GRID_FIRST_PAGE_SIZE;
-    // 三个校准任务各自的上限；非法值在任务侧再钳制，避免坏配置直接进入循环
+    // 五个校准任务各自的上限；非法值在任务侧再钳制，避免坏配置直接进入循环
     CONFIG.CALIBRATE.WORKS = cfg.calibrateRunLimit ?? CONFIG.CALIBRATE.WORKS;
+    CONFIG.CALIBRATE.FAVORITES = cfg.calibrateFavoritesRunLimit ?? CONFIG.CALIBRATE.FAVORITES;
+    CONFIG.CALIBRATE.COLLECTIONS =
+      cfg.calibrateCollectionsRunLimit ?? CONFIG.CALIBRATE.COLLECTIONS;
     CONFIG.CALIBRATE.FOLLOWINGS = cfg.calibrateFollowingsRunLimit ?? CONFIG.CALIBRATE.FOLLOWINGS;
     CONFIG.CALIBRATE.CANDIDATES = cfg.calibrateCandidatesRunLimit ?? CONFIG.CALIBRATE.CANDIDATES;
-    // 回顾去重常开（旧 reviewDedupEnabled 字段忽略）；窗口条数只保证正整数，不设上下限
-    CONFIG.REVIEW_DEDUP.SEEN_MAX = Math.max(
-      1,
-      Math.floor(Number(cfg.reviewDedupSeenMax) || RUNTIME_DEFAULTS.reviewDedupSeenMax),
-    );
-    // 作者数视图 LRU 份数与导入单事务块大小：只校验正整数下限，不设人为上限。
-    CONFIG.AUTHOR_VIEW_CACHE_MAX = Math.max(
-      1,
-      Math.floor(
-        Number(cfg.authorViewCacheMax) || RUNTIME_DEFAULTS.authorViewCacheMax,
-      ),
-    );
     CONFIG.IMPORT_CHUNK = Math.max(
       1,
       Math.floor(Number(cfg.importChunkSize) || RUNTIME_DEFAULTS.importChunkSize),
     );
-    // STORE_CHANGED 点更新阈值（阈值只保下限）。
-    CONFIG.BROADCAST.UPSERTS_MAX = Math.max(
-      1,
-      Math.floor(
-        Number(cfg.broadcastUpsertsMax) || RUNTIME_DEFAULTS.broadcastUpsertsMax,
-      ),
-    );
+    // 自动备份：安静期允许 0（0 秒 = 写完即备），负数/NaN 回默认
+    CONFIG.BACKUP.ENABLED = cfg.backupEnabled !== false;
+    const backupQuietSec = Math.floor(Number(cfg.backupQuietSec));
+    CONFIG.BACKUP.QUIET_MS =
+      (backupQuietSec >= 0 ? backupQuietSec : RUNTIME_DEFAULTS.backupQuietSec) * 1000;
+    CONFIG.BACKUP.KEEP = Math.max(1, Math.floor(Number(cfg.backupKeep) || RUNTIME_DEFAULTS.backupKeep));
   },
   async reload() {
     const cfg = await this.load();
@@ -606,7 +615,8 @@ const utils = {
   emitTaskProgress(taskId, payload) {
     return utils.sendMessageSafe({ type: "TASK_PROGRESS", taskId, ...payload });
   },
-  // 任务坞统一终态：落库与 STORE_CHANGED 之后发，所有 options 页（含只读观察页）据此收口
+  // 任务坞统一终态：数据落库后发送（有 STORE_CHANGED 的族先广播后发；批量取消族不发 STORE_CHANGED，
+  // 由 options 收到后先按 deletedIds 本地摘卡再进任务坞），所有 options 页（含只读观察页）据此收口
   emitTaskDone(taskId, payload) {
     return utils.sendMessageSafe({ type: "TASK_DONE", taskId, ...payload });
   },

@@ -2,7 +2,7 @@
 import { config, dom, state, utils } from '../core.js';
 import { VirtualGrid, noteProgrammaticScroll } from './virtual-grid.js';
 import { gridRegistry } from './grid-registry.js';
-import { createProbeQueue, applyProbeLimits } from './probe-queue.js';
+import { createProbeQueue } from './probe-queue.js';
 import { worksViewModel } from '../data/works-view-model.js';
 import { batch } from '../data/batch.js';
 import { detail } from '../components/detail.js';
@@ -47,8 +47,9 @@ class WorksGrid extends VirtualGrid {
   #sliderRaf = 0;
   #workCardTmpl = document.getElementById("workCardTemplate");
   // 屏内封面判定集（IntersectionObserver 维护，root=主网格）：探针队列的可见优先据此判位，
-  // 不再逐项 rect 读（rect 与填充/提交交替会反复强制同步布局，实测滚动期占主线程 20%）
-  #onScreen = utils.createOnScreenSet(dom.mainGrid);
+  // 不再逐项 rect 读（rect 与填充/提交交替会反复强制同步布局，实测滚动期占主线程 20%）。
+  // 进入视口时唤醒探针队列：队列休眠时滚动把已入队的预取任务带进视口，没有别的唤醒源
+  #onScreen = this.#createOnScreen();
   // 封面探针分帧队列（probe-queue 共用壳）：代际防乱序回填；屏内卡可见优先，
   // 预取带受 PROBE_PREFETCH_INFLIGHT 限流（见 docs/07-options-ui.md 媒体）
   #probeQueue = createProbeQueue({
@@ -80,11 +81,6 @@ class WorksGrid extends VirtualGrid {
     this.#bindMediaEvents();
   }
 
-  // 性能「媒体探针」设置保存后热更新当前队列配额，不必重建探针队列
-  refreshProbeLimits() {
-    applyProbeLimits(this.#probeQueue);
-  }
-
   // 行高解析钩子（.work-card 的 height calc 同式：卡宽 × 4/3 + 信息块 CARD_HEIGHT_OFFSET +
   // 行距 CARD_GAP，后者可由外观「网格卡片 → 卡片间隙」改，故必须实时读 config）：
   // 改宽当帧头部占位按解析式落笔，免一次实测重排；返回 0 表示未落笔（走实测缓存）
@@ -95,9 +91,8 @@ class WorksGrid extends VirtualGrid {
   renderCards(view) {
     // 渲染取过滤后的视图列表（refreshGridView 是唯一调用方，恒注入现成视图）。
     // 筛选生效时空态文案区分"无数据"与"无匹配"。
-    // 渐进加载首页渲染一次性消费预铺额度（state.gridSlots.total）：全量骨架预铺 +
-    // 余页按槽回填；筛选态（封闭视图）预铺降档至 GRID_PREMOUNT_CAP_FILTER——每次筛选
-    // 切换都全量拆建，预铺数直接决定切换的 DOM 成本，余量滚近底部键控扩容补齐
+    // 首屏预铺统一由网格的按行窗口容量决定：筛选切换与常规切组走同一套上限，
+    // 不再为筛选态单独降档（窗口本身已从 600 收到「视口 + 上下各 5 屏」）。
     const stash = state.gridSlots;
     const filtered = worksViewModel.isFilterActive();
     const totalSlots =
@@ -105,12 +100,11 @@ class WorksGrid extends VirtualGrid {
         ? stash.total
         : 0;
     state.gridSlots = null;
-    const premountCap = filtered ? config.GRID_PREMOUNT_CAP_FILTER : config.GRID_PREMOUNT_CAP;
     if (filtered) {
-      this.render(view, "没有符合筛选条件的作品", "调整关键词或筛选条件后重试", totalSlots, premountCap);
+      this.render(view, "没有符合筛选条件的作品", "调整关键词或筛选条件后重试", totalSlots);
     } else {
       // 各域统一轻量空态（图标 + 文案 + 提示），不再展示首次使用行动区
-      this.render(view, this.emptyText, this.emptyHintText, totalSlots, premountCap);
+      this.render(view, this.emptyText, this.emptyHintText, totalSlots);
     }
   }
 
@@ -123,6 +117,9 @@ class WorksGrid extends VirtualGrid {
     card.dataset.type = work.type;
 
     const media = card.querySelector(".work-media");
+    // 媒体子树整体替换：旧 thumb 随之脱离 DOM，先注销屏内判定（IO 强引用已观察目标，
+    // 不注销会让旧节点一直留在观察器目标表里）
+    this.#releaseThumb(media.querySelector(".work-thumb"));
     media.replaceChildren(...fresh.querySelector(".work-media").childNodes);
 
     const badge = card.querySelector(".work-type-badge");
@@ -132,7 +129,7 @@ class WorksGrid extends VirtualGrid {
     let checkbox = card.querySelector(".work-checkbox");
     if (!checkbox) {
       // 骨架模板不含勾选框：避免批量模式一次性对上千个骨架做样式重排/重绘，仅在卡片填充时
-      // 从完整模板的 fresh 克隆补入（勾选图标为模板内静态 SVG），降级即移除（clearCard）
+      // 从完整模板的 fresh 克隆补入（勾选图标为模板内静态 SVG），随卡摘除
       checkbox = fresh.querySelector(".work-checkbox");
       card.querySelector(".work-media").after(checkbox);
     }
@@ -144,7 +141,7 @@ class WorksGrid extends VirtualGrid {
     }
 
     batch.updateCheckboxDOM(checkbox, state.selectedIds.has(work.awemeId));
-    // Shift 锚点高亮随填充恢复（降级/重挂后新填充的卡重新打标）
+    // Shift 锚点高亮随填充恢复（重挂后新填充的卡重新打标）
     card.classList.toggle("range-anchor", batch.anchorId === work.awemeId);
 
     const videoSrc = utils.getVideoUrl(work);
@@ -198,7 +195,7 @@ class WorksGrid extends VirtualGrid {
 
   // 作者域状态 chip（关注/候选）：按 uid 主键集判定（跨分组），命中才显示。节点随完整
   // 模板存在，骨架卡缺省由填充时的 fresh 克隆补入（bulk 更新路径 fresh 缺省、完整卡必有
-  // 节点自然命中）；降级即移除（clearCard）。chip 不可点击（pointer-events:none），
+  // 节点自然命中）。chip 不可点击（pointer-events:none），
   // 不改变 .work-info 30px 高度数学（14px 行高嵌在 16px 作者行内）
   #applyAuthorFlags(card, work, fresh = null) {
     card.dataset.uid = String(work.uid || "");
@@ -253,14 +250,14 @@ class WorksGrid extends VirtualGrid {
     sidebar.syncMediaMute();
   }
 
-  // 停止某张卡的悬停预览并复位 UI。卡片任何摘除/降级路径必须先走这里：
+  // 停止某张卡的悬停预览并复位 UI。卡片任何摘除路径必须先走这里：
   // 元素脱 DOM 后 pointerout 等边界事件永不触发、浏览器也不会自动暂停，
   // 游离的播放中 video 会"画面消失但音频继续"
   #stopPreview(video) {
     const card = video.closest(".work-card");
     const st = this.#videoStates.get(video);
     if (!st) {
-      // st 丢失（卡片重建/降级后旧 video）时也要停播并清当前卡标记：
+      // st 丢失（卡片重建后的旧 video）时也要停播并清当前卡标记：
       // 否则 #currentMediaCard 残留会让同一张卡后续 pointerover 因 === card 早退。
       clearTimeout(video._retryTimer);
       clearTimeout(video._hoverTimeout);
@@ -289,6 +286,32 @@ class WorksGrid extends VirtualGrid {
     this.#currentMediaCard = null;
   }
 
+  // 摘卡前停掉该卡的悬停预览（理由同 #stopPreview 注释：游离的播放中 video 会继续出声），
+  // 并注销封面屏内判定（换窗摘卡/删除/整窗重建丢弃旧卡都会走到这里）
+  stopCardMedia(card) {
+    const video = card.querySelector(".work-video-player");
+    if (video) this.#stopPreview(video);
+    this.#releaseThumb(card.querySelector(".work-thumb"));
+  }
+
+  // 整表清场/域切换（AppShell.clearActiveGrid 对全部网格调 abortRender）：本条网格的
+  // 卡片即将随共享容器 wipe 全部脱离 DOM，整体重建屏内判定集释放全部已观察目标
+  abortRender() {
+    super.abortRender();
+    this.#onScreen.disconnect();
+    this.#onScreen = this.#createOnScreen();
+  }
+
+  #createOnScreen() {
+    return utils.createOnScreenSet(dom.mainGrid, () => {
+      this.#probeQueue?.wake();
+    });
+  }
+
+  #releaseThumb(thumb) {
+    if (thumb) this.#onScreen.unobserve(thumb);
+  }
+
   // 滚动侧悬停重判（rAF 节流）：指针仍在当前预览卡的媒体框内则保留预览（轻微滚动卡未
   // 移位时不该误停），否则停播。修复「滚动把卡从指针下移走、但无 pointerout 补发 → 预览
   // 继续出声」的残留。仅在有活动预览卡时排程，无预览则零成本返回
@@ -305,30 +328,6 @@ class WorksGrid extends VirtualGrid {
       const video = card.querySelector(".work-video-player");
       if (video) this.#stopPreview(video);
     });
-  }
-
-  // 原地还原骨架：清空媒体区与作者，根节点与 .work-media/.work-info 容器保留
-  clearCard(card) {
-    // #demote 等摘除媒体子树的路径经此统一停掉预览，防止游离视频残留音频
-    const previewVideo = card.querySelector(".work-video-player");
-    if (previewVideo) this.#stopPreview(previewVideo);
-    card.querySelector(".work-media")?.replaceChildren();
-    const author = card.querySelector(".work-author");
-    if (author) author.textContent = "";
-    const createTimeEl = card.querySelector(".work-create-time");
-    if (createTimeEl) {
-      createTimeEl.textContent = "";
-      createTimeEl.classList.add("hidden");
-    }
-    delete card.dataset.videoUrl;
-    delete card.dataset.type;
-    // 作者域 chip 与勾选框同款：降级即移除（回填时重建），骨架无作者语义
-    for (const flag of card.querySelectorAll(".work-author-flag")) flag.remove();
-    delete card.dataset.uid;
-    card.classList.remove("work-has-author");
-    // 降级即移除勾选框（骨架无勾选语义，回填时重建）：勾选框若常驻累积，批量模式的
-    // 全量勾选框遍历（全选/清除/进出模式）会随浏览量无界增长至秒级卡顿
-    card.querySelector(".work-checkbox")?.remove();
   }
 
   // 批量卡更新（STORE_CHANGED 收口管线 applyStoreUpserts 专用）：updates = [{ awemeId, work }]，
@@ -408,7 +407,11 @@ class WorksGrid extends VirtualGrid {
       event.stopPropagation();
       if (!work.authorHomeUrl) return;
       sidebar.openSidebar(
-        { uid: work.uid, nickname: work.nickname, profileUrl: work.authorHomeUrl },
+        {
+          uid: work.uid,
+          nickname: work.nickname,
+          profileUrl: work.authorHomeUrl,
+        },
         el,
       );
       return;
@@ -473,7 +476,7 @@ class WorksGrid extends VirtualGrid {
   #bindMediaEvents() {
     // pointerenter/leave 不冒泡、无法做容器级委托；用冒泡的 pointerover/out，
     // relatedTarget 仍在同一 .work-media 内部时忽略，实现"跨界只触发一次"。
-    // 事件委托绑在 #mainGrid（稳定节点）而非容器上：clearActiveGrid 换壳后无需重绑
+    // 事件委托绑在 #mainGrid（滚动容器）上，与基类的点击委托同一处
     dom.mainGrid.addEventListener("pointerover", (e) => {
       this.#pointer.x = e.clientX;
       this.#pointer.y = e.clientY;
@@ -549,7 +552,7 @@ class WorksGrid extends VirtualGrid {
       { passive: true },
     );
     // 滚动侧的悬停收口：滚动/布局变化会让卡片从指针下移走，但浏览器不重算 hover、也不补发
-    // pointerout（「hover 粘住」），预览就没人停——唯一停靠点是 demote/整窗重挂/页面隐藏。
+    // pointerout（「hover 粘住」），预览就没人停——其余停靠点是换窗摘卡、整渲清场与页面隐藏。
     // 滚动后按最新指针位置重判（指针已不在预览卡的媒体框内即停播，仍在其内则保留）
     dom.mainGrid.addEventListener("scroll", () => this.#scheduleHoverRecheck(), { passive: true });
     // timeupdate/loadedmetadata/error/play/pause 是媒体事件，不冒泡，无法委托到容器，
@@ -636,21 +639,15 @@ export const worksGrid = new WorksGrid({
   emptyHint: "浏览抖音时，作品会自动被捕获",
 });
 export const favoritesGrid = new WorksGrid({
-  emptyMsg: "还没有同步的点赞作品",
-  emptyHint: "点击菜单「同步」拉取本账户的点赞列表",
+  emptyMsg: "还没有扫描的点赞作品",
+  emptyHint: "点击菜单「扫描」拉取本账户的点赞列表",
 });
 export const collectionsGrid = new WorksGrid({
-  emptyMsg: "还没有同步的收藏作品",
-  emptyHint: "点击菜单「同步」拉取本账户的收藏列表",
-});
-// 回顾域作品批次：复用作品卡与详情播放器，itemKey 仍为源作品 awemeId
-export const reviewWorksGrid = new WorksGrid({
-  emptyMsg: "还没有回顾批次",
-  emptyHint: "在顶栏选择来源域，点击「随机替换」抽取一批作品",
+  emptyMsg: "还没有扫描的收藏作品",
+  emptyHint: "点击菜单「扫描」拉取本账户的收藏列表",
 });
 
 // 网格实例登记（GridRegistry 不反向 import 网格类；消费方只查表）
 gridRegistry.register("works", worksGrid);
 gridRegistry.register("favorites", favoritesGrid);
 gridRegistry.register("collections", collectionsGrid);
-gridRegistry.register("reviewWorks", reviewWorksGrid);

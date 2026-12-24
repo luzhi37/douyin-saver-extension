@@ -2,7 +2,7 @@
 
 > 前置：[03-virtual-grid.md](./03-virtual-grid.md) 的网格模型、[05-group-switch.md](./05-group-switch.md) 的切组链路。
 >
-> 最后对照：2026-12-10 工作区源码。
+> 最后对照：2026-12-12 工作区源码。
 
 ## 1. 先把它想成一块带主循环的板子
 
@@ -12,7 +12,7 @@
 main.js（组合根/主循环）
   ├─ core.js 的 config/dom/state/store/services
   ├─ appShell（域切换、错误态、弹窗收口）
-  ├─ grids（作品/作者/回顾，共用主容器）
+  ├─ grids（作品/作者，共用主容器）
   ├─ sidebar（作者作品序列，独立导航源）
   ├─ detail（覆盖层，详情导航）
   ├─ batch（选区状态机）
@@ -55,9 +55,9 @@ base（关键词 + 类型过滤）
 
 类比：`base` 是原始数组，`sorted` 是排序后的索引，`view` 是最终显示顺序；数据版本没变，就复用，不重复算。
 
-## 4. 网格：一个主容器，七个网格实例
+## 4. 网格：一个主容器，五个网格实例
 
-`gridRegistry` 管理七个网格：
+`gridRegistry` 管理五个网格：
 
 ```text
 worksGrid
@@ -65,18 +65,16 @@ followingsGrid
 candidatesGrid
 favoritesGrid
 collectionsGrid
-reviewWorksGrid
-reviewAuthorsGrid
 ```
 
 它们共用 `#mainContainer`，但同一时刻只有当前域的活动网格在铺内容。域/组切换时：
 
 - 所有网格 `abortRender()`；
-- `replaceContainer()` O(1) 换空壳；
-- 新域重新 attach 到新容器；
-- 旧壳空闲销毁。
+- `clearActiveGrid()` 同步清空 `#mainContainer`（`innerHTML = ""`）。
 
-这样七个网格不需要七套滚动容器，也不会在切换时保留旧骨架。
+容器里只有活动窗口的几百张卡（虚拟网格按窗口容量挂载），清空代价与总条目数无关，不需要换壳或分批销毁。
+
+这样五个网格不需要五套滚动容器，也不会在切换时保留旧骨架。
 
 ## 5. 侧栏：第二套导航源
 
@@ -202,7 +200,7 @@ groups.#switchGroup(groupId)
 | `options/core.js` | config/dom/state/store/services、视图模型、加载入口 |
 | `options/main.js` | 组合根、初始化、事件订阅 |
 | `options/components/app-shell.js` | 域切换、清场、错误态、弹窗收口 |
-| `options/grids/grid-registry.js` | 七个网格与共享容器 |
+| `options/grids/grid-registry.js` | 五个网格与共享容器 |
 | `options/grids/virtual-grid.js` | 网格渲染/窗口 |
 | `options/components/sidebar.js` | 侧栏作者作品序列 |
 | `options/components/detail.js` | 详情导航、K/N、媒体 |

@@ -15,6 +15,11 @@ import { gridRegistry } from "../grids/grid-registry.js";
 import { worksViewModel } from "./works-view-model.js";
 import { appShell } from "../components/app-shell.js";
 
+// 批量取消族：不发 STORE_CHANGED，以 TASK_DONE.deletedIds 为唯一本地视图收口依据
+const CANCEL_TASK_KINDS = new Set(["cancelFavorites", "cancelCollections"]);
+// 单次本地摘卡 id 数上限（防御异常超大数组卡 UI）；超出走整域刷新兜底
+const CANCEL_LOCAL_MAX = 50000;
+
 class StoreSync {
   #timer = null;
   #bulkDomains = new Set();
@@ -29,15 +34,66 @@ class StoreSync {
   // 排队起点（仅诊断日志用：区分「增量即时应用」与「等整轮分页收尾」两种延迟）
   #deferredSince = 0;
   // 任务坞终态收口等待（FINISHING 行释放判据，task-dock 经 setSettleWaiter 注入的
-  // waitDomainSettled 查询）：STORE_CHANGED 到达即为该域登记 Promise，flush 落笔该域
-  // 变更后 resolve。background 定案「先广播后 TASK_DONE」（core.js emitTaskDone 契约），
-  // 故 onDone 查表必命中；changed=0 的任务无广播，查表落空立即放行
+  // waitDomainSettled 查询）：STORE_CHANGED 裸 bulk 到达即为该域登记 Promise，flush 落笔该域
+  // 变更后 resolve。background 对常规写任务定案「先广播后 TASK_DONE」（core.js emitTaskDone 契约），
+  // 批量取消族无 STORE_CHANGED，由 onTaskDone 在兜底整域刷新前登记或直接同步摘卡；其它未登记场景
+  // （changed=0、本地摘卡完成、非当前域）查表落空立即放行
   #pendingFlushByDomain = new Map(); // domain -> { promise, resolve, flushing }
   // 作者域 bulk 后的作者 chip 刷新节流：大量循环关注/候选校准会连续广播，每次 flush
   // 都 loadAuthorUidSets + 全网格 toggle 会叠成每秒多次；固定 2s 窗口内的首次触发，
   // 后续变更只标 dirty，不重置窗口（终态最后一批最迟 2s 内刷新）
   #authorChipTimer = null;
   #authorChipDirty = false;
+  // 勾选集清理回调（注入 batch.pruneRemovedSelection，避免 store-sync 反向 import batch）
+  #cancelSelectionCleaner = null;
+
+  setCancelSelectionCleaner(fn) {
+    this.#cancelSelectionCleaner = typeof fn === "function" ? fn : null;
+  }
+
+  // 批量取消族本地收口：后台已按 deletedIds 完成落库，本消息必须在 taskDock.onDone 之前调用。
+  // 只处理当前视图域（非当前域不碰 state[domain] 与 authorViewOrder，切域时从 IDB 重拉最新数据）：
+  // - 安全视图（saved 或完整可信 authorCount）原位摘除并保留作者数顺序与未删项勾选，不整域重载；
+  // - deletedIds 缺失/超阈值/authorCount 未达可信可修补态时，登记一次整域刷新并由 #ensureFlushEntry
+  //   挂入 #pendingFlushByDomain，紧随其后的 taskDock.onDone 经 waitDomainSettled 等刷新落笔再翻终态。
+  onTaskDone(message) {
+    if (!message || !CANCEL_TASK_KINDS.has(message.kind)) return;
+    const domain = message.domain;
+    if (domain !== "favorites" && domain !== "collections") return;
+    if (domain !== state.domain) return;
+
+    const raw = Array.isArray(message.deletedIds) ? message.deletedIds : null;
+    const idSet = new Set();
+    if (raw) for (const id of raw) idSet.add(String(id));
+
+    const authorOrder = worksViewModel.isAuthorOrderActive();
+    const patchable = !authorOrder || worksViewModel.isAuthorViewPatchable();
+
+    // 勾选清理先行：无论本地摘卡还是兜底重载，已删 id 都不能留在 selectedIds 形成幽灵计数；
+    // 失败保留项不在 idSet 中，勾选自然保留。
+    if (idSet.size > 0 && this.#cancelSelectionCleaner) {
+      this.#cancelSelectionCleaner(idSet);
+    }
+
+    if (!raw || raw.length > CANCEL_LOCAL_MAX || !patchable) {
+      this.#bulkDomains.add(domain);
+      this.#ensureFlushEntry(domain);
+      this.#schedule();
+      return;
+    }
+    if (idSet.size === 0) {
+      store.refreshGroups();
+      return;
+    }
+
+    store.removeWorkRecordSilent(domain, idSet, {
+      preserveAuthorOrder: authorOrder && patchable,
+    });
+    gridRegistry.forDomain(domain).removeItems(idSet);
+    worksViewModel.syncCount();
+    store.refreshGroups();
+    // 不发 "work-removed-locally"：该通知仅服务 works 域详情顺延，favorites/collections 详情保持既有行为
+  }
 
   // 消息入口：point 载荷仅当前域接收（域不匹配直接丢弃——切域时自然整刷，且跨域回声
   // 就此零成本）；bulk 一律登记并重排 flush
@@ -398,8 +454,8 @@ class StoreSync {
     return lo;
   }
 
-  // 头插尝试：state 侧逐条二分落点并同步 splice（先按视图序排序，逐条定位；连续落点
-  // 合批一次挂载）。返回 "applied"（state + 网格均已就位）/ "deferred"（首页渲染排队
+  // 头插尝试：state 侧逐条二分落点并同步 splice（先按视图序排序，从后往前逐条定位）。
+  // 返回 "applied"（state + 网格均已就位）/ "deferred"（首页渲染排队
   // 中，state 已就位、待渲 renderCards 从 state 全量取视图随之出现）/ "fallback"
   // （守卫不过或口径意外，整刷兜底——loadDomainData 全量替换 state，口径必然归一）
   #tryHeadInsert(domain, works) {
@@ -410,7 +466,7 @@ class StoreSync {
       console.debug("[DDM] head-insert fallback: grid loading");
       return "fallback";
     }
-    // 快滚冻结期禁止一切 DOM 变更（与填充/降级同一纪律）
+    // 快滚冻结期禁止一切 DOM 变更（与填充/换窗同一纪律）
     if (grid.isScrollFrozen()) {
       console.debug("[DDM] head-insert fallback: scroll frozen");
       return "fallback";
@@ -419,33 +475,25 @@ class StoreSync {
     // 本函数不重复设防，超大新增不会进入这条路径
     const list = state[domain];
     const sorted = [...works].sort(compareSavedAtDesc);
-    // 落点计算与落库分离：全部在原始 list 上二分。sorted 与 list 同为视图序，落点单调
-    // 不减；runs 按「同原始落点」分组，与旧实现「当前列表中紧接上一条才并 run」等价
-    //（前序已插 k 条时当前列表落点 = p + k，连续条件两边同加 k）。逐条边插边 splice 的
-    // O(条数×N) 搬移收敛为按 run 逆序 splice 的 O(runs×N)
-    const runs = [];
-    for (const work of sorted) {
+    // 从后往前逐条落库：靠后的先插，不影响靠前条目的落点；每条都按当前列表现算位置，
+    // 下标连同条目本身一起记下（输入 ≤ UPSERTS_MAX 条，逐条 splice 的搬移量可忽略）。
+    // 下标不能事后再从 list 取：靠前条目落下后，靠前插入会把先前落点整体后移
+    const inserts = [];
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const work = sorted[i];
       const p = this.#headInsertPosition(list, work);
-      const last = runs[runs.length - 1];
-      if (last && last.start === p) last.items.push(work);
-      else runs.push({ start: p, items: [work] });
-    }
-    // 按 run 逆序落库：先插靠后的 run 不影响靠前 run 的原始落点（最终相对序不变）；
-    // run 内逐条前插，大数组禁 spread（同 #mountInsert 约定）
-    for (let ri = runs.length - 1; ri >= 0; ri--) {
-      const run = runs[ri];
-      for (let i = run.items.length - 1; i >= 0; i--) list.splice(run.start, 0, run.items[i]);
+      list.splice(p, 0, work);
+      inserts.push([p, work]);
     }
     state.dataVersion++; // 原地 splice 绕过 store 封装，须手动计入数据版本（视图缓存失效判据）
     // 预铺额度待消费 = 首页渲染排队中（rAF）：state 已就位即够——借道待渲渲染，
     // 无需头插也无需整刷
     if (state.gridSlots) return "deferred";
-    // 网格按 run 逆序位插：#slots 尚无前序 run 的插入，原始落点即对位下标（靠后 run 先插、
-    // 靠前 run 后插不改变已插区段的相对位置）；待观察队列经 #mountInsert 的 unshift 逆序
-    // 累积后恰为文档序，与旧实现的升序插入结果一致
-    for (let ri = runs.length - 1; ri >= 0; ri--) {
-      if (!grid.insertItems(runs[ri].start, runs[ri].items)) {
-        console.debug(`[DDM] head-insert fallback: mismatch at ${runs[ri].start}`);
+    // 网格按同一顺序、同一下标逐条位插：每一步网格与 list 的内容完全一致，记下的落点
+    // 就是网格的对位下标（先插的靠后条目已被后续靠前插入一并推下，两边同步）
+    for (const [p, work] of inserts) {
+      if (!grid.insertItems(p, [work])) {
+        console.debug(`[DDM] head-insert fallback: mismatch at ${p}`);
         return "fallback";
       }
     }

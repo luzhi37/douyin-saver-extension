@@ -20,18 +20,27 @@ import { importExport } from '../data/import-export.js';
 // 外观保存后的全局生效入口（写 config/CSS 变量 + 侧栏/网格重落布局）：settings → appShell 与
 // appShell → settings 构成环，只在关闭保存时调用，靠 live binding 安全消解
 import { appShell } from './app-shell.js';
+import {
+  loadOutputDirHandle,
+  saveOutputDirHandle,
+  clearOutputDirHandle,
+  queryDirPermission,
+  requestDirPermission,
+} from '../../shared/output-dir.js';
 
 // 任务运行参数单一来源：一行 = 一个任务的延迟 min/max + 暂停 min/max + 批次请求数；
-// 三个校准任务额外带「每批处理量」。9 个任务完全独立：延迟键与批次 kind 可不同名
+// 五个校准任务额外带「每批处理量」。11 个任务完全独立：延迟键与批次 kind 可不同名
 //（如扫描收藏 delayKey=syncCollection、batchKind=scanCollections），但同一行内的参数只作用于该任务。
 // 任务锁只锁延迟/暂停/批次请求数（运行中实时读取）；每批处理量启动时读取，保持可改（下次生效）。
 // 批次大小按 API 请求单元累计：扫描/入库按页计 1 次、取消按条计 1 次、校准每位作者计 2 次。
 // group 决定「任务调度」手风琴的分组卡片（校准 / 扫描与入库 / 取消），作者入库按概念稿归入扫描与入库组。
 const TASK_FIELDS = [
   { label: "校准作品", group: "校准", delayKey: "syncWorks", batchKind: "syncWorks", runLimitKey: "calibrateRunLimit" },
+  { label: "校准点赞", group: "校准", delayKey: "calibrateFavorites", batchKind: "calibrateFavorites", runLimitKey: "calibrateFavoritesRunLimit" },
+  { label: "校准收藏", group: "校准", delayKey: "calibrateCollections", batchKind: "calibrateCollections", runLimitKey: "calibrateCollectionsRunLimit" },
   { label: "校准关注", group: "校准", delayKey: "calibrateFollowings", batchKind: "calibrateFollowings", runLimitKey: "calibrateFollowingsRunLimit" },
   { label: "校准候选", group: "校准", delayKey: "calibrateCandidates", batchKind: "calibrateCandidates", runLimitKey: "calibrateCandidatesRunLimit" },
-  { label: "同步关注", group: "扫描与入库", delayKey: "syncFollowings", batchKind: "syncFollowings" },
+  { label: "扫描关注", group: "扫描与入库", delayKey: "syncFollowings", batchKind: "syncFollowings" },
   { label: "扫描点赞", group: "扫描与入库", delayKey: "syncFavorites", batchKind: "scanFavorites" },
   { label: "扫描收藏", group: "扫描与入库", delayKey: "syncCollection", batchKind: "scanCollections" },
   { label: "作者入库", group: "扫描与入库", delayKey: "importWorks", batchKind: "importWorks" },
@@ -44,6 +53,8 @@ const TASK_GROUPS = ["校准", "扫描与入库", "取消"];
 // 因此网络锁只跟这些 kind 走，不再「任意任务全锁」。
 const API_TASK_KINDS = new Set([
   "syncWorks",
+  "calibrateFavorites",
+  "calibrateCollections",
   "scanFavorites",
   "scanCollections",
   "syncFollowings",
@@ -63,7 +74,7 @@ const RUN_LIMIT_FIELDS = TASK_FIELDS.filter(({ runLimitKey }) => runLimitKey)
 // 批次大小边界（整数）：过小会让事务/请求切换过于频繁，过大则失去批次休息意义
 const BATCH_SIZE_MIN = 1;
 const BATCH_SIZE_MAX = 100000;
-// 校准每批处理量边界（三个校准任务共用）：一次校准任务的条目上限（与批次休息的请求数无关）
+// 校准每批处理量边界（五个校准任务共用）：一次校准任务的条目上限（与批次休息的请求数无关）
 const CALIBRATE_RUN_LIMIT_MIN = 1;
 const CALIBRATE_RUN_LIMIT_MAX = 100000;
 
@@ -71,7 +82,7 @@ const CALIBRATE_RUN_LIMIT_MAX = 100000;
 const PLAIN_CONFIG_FIELDS = [
   "timeoutRequest", "timeoutSecurityStatus",
   "syncKeepaliveInterval", "syncRetryMax",
-  "scanChunkSize", "reviewDedupSeenMax", "importChunkSize", "downloadConcurrency",
+  "scanChunkSize", "importChunkSize", "downloadConcurrency",
   "downloadMaxRetry", "fetchRetryDelay",
   ...RUN_LIMIT_FIELDS.map(({ key }) => key),
 ];
@@ -93,7 +104,6 @@ const FIELD_LABELS = {
   syncRetryMax: "最大重试次数",
   syncKeepaliveInterval: "保活间隔",
   scanChunkSize: "扫描分块大小",
-  reviewDedupSeenMax: "去重记忆窗口",
   importChunkSize: "导入分块条数",
   downloadConcurrency: "批量下载并发",
   downloadMaxRetry: "下载最大重试次数",
@@ -118,61 +128,30 @@ const APPEARANCE_LABELS = {
   cardSizeBandMin: "卡片尺寸下限",
   cardSizeBandMax: "卡片尺寸上限",
   observerRootMarginScreens: "网格预载屏数",
-  unloadRootMarginScreens: "网格卸载屏数",
+  unloadRootMarginScreens: "侧栏卸载屏数",
 };
 
-// 性能键 → 展示名（保存校验 toast 用）；默认值/下限统一取 core 的 PERFORMANCE_SPEC
+// 性能键 → 展示名（保存校验 toast 用）；默认值/上下限统一取 core 的 PERFORMANCE_SPEC
 const PERFORMANCE_LABELS = {
   gridFirstPageSize: "网格首屏条数",
-  gridPageSize: "网格每次续页条数",
-  eagerLoadScheduler: "全量加载分帧",
-  eagerLoadDeepRestEvery: "深休息间隔页数",
-  eagerLoadDeepRestTimeoutMs: "深休息最长等待",
-  eagerLoadPageBudgetMs: "单页预算告警阈值",
-  authorCountDeferMerge: "作品数排序延迟归并",
-  authorMergeTree: "收尾树形归并",
-  gridExtendStep: "网格单次扩容步长",
   gridMountMax: "网格活动卡片上限",
-  gridPremountCap: "网格普通预铺上限",
-  gridPremountCapFilter: "网格筛选预铺上限",
-  gridExtendJumpStep: "网格远跳追赶步长",
-  gridExtendThreshold: "网格触底扩容阈值",
-  renderChunkSize: "网格渲染分块条数",
-  renderBuildBudgetMs: "网格构建每帧预算",
-  fillFrameBudgetMs: "网格填充每帧预算",
-  demoteFrameBudgetMs: "网格降级每帧预算",
-  gridImgPerFrame: "网格每帧封面数",
-  probePrefetchInflight: "封面预取并发",
-  probeMaxQueue: "封面队列上限",
-  gridWindowScreens: "网格窗口余量",
-  observeChunkSize: "网格单次观察条数",
-  renderShellSwapMin: "网格整窗换壳阈值",
-  sidebarImgPerFrame: "侧栏每帧封面数",
   sidebarScrollThreshold: "侧栏触底加载距离",
-  sidebarFillThreshold: "侧栏首屏填充阈值",
-  sidebarKeepItems: "侧栏 DOM 保留条数",
-  sidebarPruneBatch: "侧栏单次摘除条数",
-  sidebarRebuildPage: "侧栏重建每页条数",
-  sidebarRebuildThreshold: "侧栏上滚重建阈值",
-  sidebarRebuildGuardMs: "侧栏重建保护窗",
   sidebarDefaultCols: "侧边栏默认展开列数",
-  sidebarCoverRetryDelay: "侧栏封面重试间隔",
-  videoRetryDelays: "视频重试间隔列表",
-  videoRetryMax: "视频最大重试次数",
-  videoRetryFallbackDelay: "视频兜底重试间隔",
-  videoFallbackTimeout: "视频兜底超时",
-  mediaFailWindow: "媒体熔断统计窗口",
-  mediaFailMax: "媒体熔断失败阈值",
-  mediaBreakCooldown: "媒体熔断冷却时长",
-  authorViewCacheMax: "作品数排序视图缓存份数",
-  broadcastUpsertsMax: "列表局部更新阈值",
 };
+
+// 自动备份设置（键与 runtimeConfig.DEFAULTS 一致）：一个开关 + 两个整数项。安静期单位秒、
+// 保留份数按每域计；上下限只拦明显错值
+const BACKUP_FIELDS = [
+  { key: "backupEnabled", label: "自动备份", boolean: true },
+  { key: "backupQuietSec", label: "安静期", min: 0, max: 86400, unit: "秒" },
+  { key: "backupKeep", label: "保留份数", min: 1, max: 365, unit: "份" },
+];
 
 // 容差带成对校验：下限必须小于上限（相等即零宽容差带，布局无可行解）
 const APPEARANCE_PAIRS = [["cardSizeBandMin", "cardSizeBandMax", "卡片尺寸调整范围"]];
 
 // 视图元数据：左导航 data-view → 头部标题/描述/脚部提示（提示口径随视图：参数页可改、诊断页只读）。
-// 导航按「基础 / 高级 / 状态」三组分段；组间只用留白区分，不设可见组标题、无折叠。
+// 导航为单一列表，不分组；无可见组标题、无折叠。
 // 任务锁按「实时读取 + 任务 kind」细分（data-task-lock 锁键），不再整页/整段 inert。
 const SETTINGS_VIEWS = {
   appearance: {
@@ -182,35 +161,29 @@ const SETTINGS_VIEWS = {
   },
   network: {
     title: "网络与下载",
-    desc: "网络请求、超时重试与批量下载行为；请求超时/重试/保活在 API 任务非终态时锁定，下载重试仅在下载任务非终态时锁定。",
+    desc: "网络请求、超时重试与批量下载；带锁项在对应任务运行中不可改。",
     hint: "关闭设置时保存",
   },
   independent: {
     title: "独立模式",
-    desc: "运行模式开关、secUid 与凭据缓存；后台任务期间仅锁运行模式，凭据可刷新。",
+    desc: "运行模式、secUid 与凭据缓存；后台任务期间仅锁运行模式。",
     hint: "关闭设置时保存",
   },
   data: {
     title: "数据管理",
-    desc: "整域导出、导入与重置；导入分块在导入任务期间锁定，回顾去重不影响任务。",
-    hint: "关闭设置时保存",
+    desc: "整域导出、导入、重置，输出目录与自动备份；导入分块在导入任务期间锁定。",
+    hint: "输出目录立即生效；其余关闭设置时保存",
   },
   tasks: {
     title: "任务调度",
-    desc: "扫描写入分块、请求延迟、批次休息与每批处理量；任务非终态时锁该任务的实时参数，其余可改。",
+    desc: "写入分块、请求延迟、批次休息与每批处理量；任务运行时锁定对应实时参数。",
     hint: "关闭设置时保存",
   },
-  performanceGrid: {
-    title: "网格",
-    desc: "滚动缓冲、分页、加载调度、作品数排序、增量更新，以及挂载、滚动扩容、渲染预算与观察换壳。",
+  performance: {
+    title: "性能",
+    desc: "网格滚动预载与卸载距离、首屏条数与活动卡片上限，以及侧边栏触底加载距离。",
     hint: "关闭设置时保存",
   },
-  performanceSidebar: {
-    title: "侧边栏",
-    desc: "侧边作品栏的加载裁剪与重建。",
-    hint: "关闭设置时保存",
-  },
-  performanceMedia: { title: "媒体", desc: "封面加载、视频重试与熔断。", hint: "关闭设置时保存" },
   diagnostics: { title: "诊断", desc: "Tab 模式的签名捕获与 Hook 运行情况（只读）。", hint: "只读 · 进入该页时刷新" },
 };
 
@@ -270,7 +243,8 @@ const CACHE_ITEMS = [
   },
   {
     key: "browser_features",
-    label: "浏览器特征",
+    label: "browserFeatures",
+    title: "ABogus 指纹参数：UA / platform / 语言 / 屏幕 / CPU / 内存；页面采集优先，缺失字段由后台纯算补齐",
     refreshType: "BROWSER_FEATURES",
     hasCopyAll: () => true,
     time: (_ci, times) => times.browserFeatures,
@@ -306,6 +280,15 @@ const CACHE_ITEMS = [
     const info = await readFavoriteGuardInfo();
     return info?.csrf || "";
   }, "request header: x-secsdk-csrf-token"),
+];
+
+// 凭据缓存时间戳键：面板打开期间只订阅这些键的变化（任务数据写库不触发缓存行重渲）
+const CACHE_TIME_KEYS = [
+  "savedCookieTime",
+  "savedMsTokenTime",
+  "savedWebIdTime",
+  "browserFeaturesTime",
+  "favoriteGuardTime",
 ];
 
 // 任务运行参数行生成：每任务一张手风琴卡（头部行 = 名称 + 摘要 + 箭头，面板 = 延迟 min/max +
@@ -395,11 +378,22 @@ class Settings {
   #expandedCacheKey = null;
   // 凭据缓存顶部「刷新全部」进行中：避免重复触发并发刷新
   #cacheRefreshing = false;
+  // 缓存时间轻量重渲的防抖定时器：一次 capture 会连写 storage，只在尾部重画一次缓存行
+  #cacheTimeTimer = null;
+  // 输出目录：句柄缓存（选择器/授权需要用户手势，点击时不能再 await 读取）与展示信息
+  #outputDirHandle = null;
+  #outputDirInfo = null;
 
   constructor() {
     // 任务锁按「任务 kind + 实时读取」细分：一个任务结束、另一个接上时 busy 仍为 true，
     // 所以订阅 kind/status 签名变化，而不是只看非终态布尔值。
     taskDock.onTasksChange(() => this.setTaskLocked());
+    // 凭据缓存时间实时回填：打开抖音标签页会自动推送签名材料/Cookie 等，面板开着时
+    // 只重画缓存行（不碰运行参数输入，避免覆盖用户未保存的编辑）。
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      if (CACHE_TIME_KEYS.some((key) => key in changes)) this.#scheduleCacheTimesPatch();
+    });
   }
 
   #$(id) {
@@ -416,7 +410,12 @@ class Settings {
       api: taskDock.isAnyKindBusy(API_TASK_KINDS),
       download: taskDock.isKindBusy("batchDownload"),
       import: taskDock.isKindBusy("importData"),
-      scanChunk: taskDock.isAnyKindBusy(["syncWorks", "importWorks"]),
+      scanChunk: taskDock.isAnyKindBusy([
+        "syncWorks",
+        "calibrateFavorites",
+        "calibrateCollections",
+        "importWorks",
+      ]),
     };
     for (const el of panel.querySelectorAll("[data-task-lock]")) {
       const key = el.dataset.taskLock || "";
@@ -477,10 +476,48 @@ class Settings {
     this.#renderAppearanceSection();
     // 性能（网格挂载上限等 runtimeConfig）
     this.#renderPerformanceSection();
+    // 输出目录：句柄与权限状态（必须在自动备份状态行之前回填，状态行的位置提示要用到）
+    await this.#renderOutputDirSection();
+    // 自动备份：开关与三个数值项回填；状态行取最近一次 BACKUP_STATE 快照
+    this.#renderBackupSection();
+    this.#renderBackupStatus();
     // 外观单选：偏好归 theme.js（localStorage），即时生效、不参与关闭保存
     const themePref = theme.pref();
     for (const input of this.#dialogBody.querySelectorAll('input[name="uiTheme"]')) {
       input.checked = input.value === themePref;
+    }
+  }
+
+  // 设置面板是否正在显示：dialogOverlay 的 hidden 是全局「有无弹窗」信号；
+  // 弹窗关闭后基层 body 内容仍留在 DOM，必须同时校验 .settings-shell 还在。
+  #cachePanelVisible() {
+    return !!this.#dialogBody?.querySelector(".settings-shell")
+      && !dom.dialogOverlay.classList.contains("hidden");
+  }
+
+  // 缓存时间变化后的轻量重渲：防抖合并一次 capture 的连续写库，只重画 .cache-item，
+  // 不动运行参数/外观输入（用户可能正在编辑未保存的值）。
+  #scheduleCacheTimesPatch() {
+    if (!this.#cachePanelVisible()) return;
+    if (this.#cacheTimeTimer) clearTimeout(this.#cacheTimeTimer);
+    this.#cacheTimeTimer = setTimeout(() => {
+      this.#cacheTimeTimer = null;
+      this.#patchCacheTimes();
+    }, 200);
+  }
+
+  async #patchCacheTimes() {
+    if (!this.#cachePanelVisible()) return;
+    try {
+      const [ci, ct] = await Promise.all([
+        services.bgMsg({ type: "GET_COOKIE_INFO" }),
+        services.bgMsg({ type: "GET_CACHE_TIMES" }),
+      ]);
+      // 读取失败保持旧行，避免把时间列清成「未捕获」
+      if (ci?.error || ct?.error || !this.#cachePanelVisible()) return;
+      this.#renderCacheList(ci, ct);
+    } catch {
+      // 面板关闭/后台重启：下次打开设置时全量重读
     }
   }
 
@@ -501,7 +538,7 @@ class Settings {
   }
 
   // 性能输入回填（runtimeConfig 值；与运行参数共用 chrome.storage.local）。
-  // 布尔项回填 checked，列表项（videoRetryDelays）用逗号拼接，其余直接写数值。
+  // 布尔项回填 checked，其余直接写数值。
   #renderPerformanceSection() {
     const cfg = runtimeConfig._cache || runtimeConfig.DEFAULTS;
     for (const input of this.#dialogBody.querySelectorAll(".performance-input")) {
@@ -511,7 +548,220 @@ class Settings {
         input.checked = value === true;
         continue;
       }
-      input.value = Array.isArray(value) ? value.join(",") : value ?? "";
+      input.value = value ?? "";
+    }
+  }
+
+  // 输出目录：句柄存 IndexedDB（shared/output-dir.js），这里查权限状态并回填状态行。
+  // 浏览器不暴露完整路径，只能显示所选文件夹名称；未选择 = 默认的浏览器「下载」目录
+  async #renderOutputDirSection() {
+    const status = this.#$("outputDirStatus");
+    const pick = this.#$("outputDirPickBtn");
+    const reauth = this.#$("outputDirReauthBtn");
+    const reset = this.#$("outputDirResetBtn");
+    if (!status || !pick || !reauth || !reset) return;
+    let info = { configured: false, name: "", permission: "" };
+    try {
+      const handle = await loadOutputDirHandle();
+      this.#outputDirHandle = handle;
+      if (handle) {
+        info = {
+          configured: true,
+          name: handle.name || "已选目录",
+          permission: await queryDirPermission(handle),
+        };
+      }
+    } catch {
+      this.#outputDirHandle = null;
+    }
+    this.#outputDirInfo = info;
+    if (!info.configured) {
+      status.textContent = "当前：浏览器「下载」目录（默认）";
+      status.title = "";
+    } else if (info.permission === "granted") {
+      status.textContent = `当前：自定义目录「${info.name}」（已授权）`;
+      status.title = `已选文件夹：${info.name}（浏览器不暴露完整路径）`;
+    } else if (info.permission === "denied") {
+      status.textContent = `当前：自定义目录「${info.name}」（未授权，请重新选择或授权）`;
+      status.title = "权限已被拒绝：重新选择目录，或恢复默认";
+    } else {
+      status.textContent = `当前：自定义目录「${info.name}」（需要重新授权，自动备份无法写入）`;
+      status.title = "浏览器重启后需要重新授权：点「授权」并在弹窗里允许";
+    }
+    reauth.classList.toggle("hidden", !(info.configured && info.permission !== "granted"));
+    reset.classList.toggle("hidden", !info.configured);
+    pick.textContent = info.configured ? "更改目录" : "选择目录";
+    const supported = typeof window.showDirectoryPicker === "function";
+    pick.disabled = !supported;
+    pick.title = supported ? "" : "当前浏览器不支持选择文件夹";
+    // 备份状态行的 title 也带当前位置，目录变化后一并刷新
+    this.#renderBackupStatus();
+  }
+
+  // 选择输出目录：showDirectoryPicker 必须在用户手势内同步调用（前面不能再 await），
+  // 因此上一次的句柄用渲染时缓存的 #outputDirHandle，而不是现读 IndexedDB
+  async #pickOutputDir() {
+    if (typeof window.showDirectoryPicker !== "function") {
+      dialog.showToast("当前浏览器不支持选择文件夹", "error");
+      return;
+    }
+    let handle;
+    try {
+      handle = await window.showDirectoryPicker({ id: "douyin-saver-output-dir", mode: "readwrite" });
+    } catch (err) {
+      // 用户取消选档不提示；其余（如选了系统目录本身被浏览器拒绝）给出原因
+      if (err?.name === "AbortError") return;
+      dialog.showToast("选择目录失败：" + (err?.message || String(err)), "error");
+      return;
+    }
+    try {
+      await saveOutputDirHandle(handle);
+    } catch (err) {
+      dialog.showToast("保存目录选择失败：" + (err?.message || String(err)), "error");
+      return;
+    }
+    await this.#renderOutputDirSection();
+    await this.#notifyOutputDirChanged();
+    dialog.showToast(`输出目录已设为「${handle?.name || "已选目录"}」`, "success");
+  }
+
+  // 重新授权：requestPermission 同样需要用户手势（点「授权」即是）；成功后立刻把各域排一轮
+  async #reauthOutputDir() {
+    if (!this.#outputDirHandle) await this.#renderOutputDirSection();
+    const handle = this.#outputDirHandle;
+    if (!handle) {
+      dialog.showToast("未找到已选目录，请重新选择目录", "error");
+      return;
+    }
+    const permission = await requestDirPermission(handle);
+    if (permission !== "granted") {
+      dialog.showToast("未获得目录授权，请重新选择目录", "error");
+      return;
+    }
+    await this.#renderOutputDirSection();
+    await this.#notifyOutputDirChanged();
+    dialog.showToast("已授权，自动备份将写入该目录", "success");
+  }
+
+  // 恢复默认：删除保存的句柄，导出与备份回到浏览器「下载」目录；旧目录里已有的文件不动
+  async #resetOutputDir() {
+    try {
+      await clearOutputDirHandle();
+    } catch (err) {
+      dialog.showToast("恢复默认失败：" + (err?.message || String(err)), "error");
+      return;
+    }
+    await this.#renderOutputDirSection();
+    await this.#notifyOutputDirChanged();
+    dialog.showToast("已恢复为浏览器「下载」目录", "success");
+  }
+
+  // 通知后台输出目录已变化：清掉失败退避、各域标脏备一轮，并带回最新状态快照
+  async #notifyOutputDirChanged() {
+    try {
+      const res = await services.bgMsg({ type: "BACKUP_OUTPUT_CHANGED" });
+      if (res?.ok && res.enabled !== undefined) this.onBackupState(res);
+    } catch {
+      /* 后台无响应时下次打开设置/备份会重新读取 */
+    }
+  }
+
+  // 自动备份输入回填：布尔项回填 checked，其余直接写数值（与运行参数共用 runtimeConfig）
+  #renderBackupSection() {
+    const cfg = runtimeConfig._cache || runtimeConfig.DEFAULTS;
+    for (const input of this.#dialogBody.querySelectorAll(".backup-input")) {
+      const key = input.dataset.key;
+      if (input.type === "checkbox") {
+        input.checked = cfg[key] !== false;
+        continue;
+      }
+      input.value = cfg[key] ?? "";
+    }
+  }
+
+  // 备份状态行：最近一次成功备份时刻 + 失败 / 进行中 / 已暂停 / 待备提示。数据取
+  // state.backup（BACKUP_STATE 广播实时更新）；没有快照时提示读取中并禁用「立即备份」
+  #renderBackupStatus() {
+    const status = this.#$("backupStatus");
+    const btn = this.#$("backupNowBtn");
+    if (!status || !btn) return;
+    const snap = state.backup;
+    const domainLabel = (domain) => config.DOMAINS_META[domain]?.label || domain;
+    const latest = Math.max(0, ...Object.values(snap?.lastBackupAt || {}));
+    let text = latest ? `上次备份 ${utils.formatCacheTime(latest)}` : "尚未备份";
+    if (!snap) text = "正在读取…";
+    else if (!snap.enabled) text = "自动备份已关闭";
+    else if (snap.lastError) text += ` · ${domainLabel(snap.lastError.domain)}域备份失败：${snap.lastError.error}`;
+    else if (snap.running) text += " · 正在备份";
+    else if (snap.lost?.length) text += ` · 已暂停：${snap.lost.map(domainLabel).join("、")}（条数异常，见页面提醒）`;
+    else if (snap.pending?.length) text += ` · 待备：${snap.pending.map(domainLabel).join("、")}`;
+    status.textContent = text;
+    const dirText = this.#outputDirInfo?.configured
+      ? `自定义目录「${this.#outputDirInfo.name}」`
+      : "浏览器的「下载」目录";
+    status.title = snap?.prefix ? `备份位置：${dirText}，文件名以「${snap.prefix}」开头` : "";
+    btn.disabled = !snap || snap.running || !snap.enabled;
+  }
+
+  // 自动备份读数：按 BACKUP_FIELDS 的上下限校验（安静期允许 0）。
+  // 返回 null 表示校验失败（已 toast）
+  #readBackupValues() {
+    const values = {};
+    for (const { key, label, boolean, min, max, unit } of BACKUP_FIELDS) {
+      const input = this.#dialogBody.querySelector(`.backup-input[data-key="${key}"]`);
+      if (boolean) {
+        values[key] = input.checked === true;
+        continue;
+      }
+      const raw = input.value.trim();
+      const num = Number(raw);
+      if (raw === "" || !Number.isInteger(num) || num < min || num > max) {
+        dialog.showToast(`"${label}" 需为 ${min}~${max} 的整数（${unit}）`, "error");
+        return null;
+      }
+      values[key] = num;
+    }
+    return values;
+  }
+
+  // BACKUP_STATE 广播到达：存快照；设置面板开着时只重画状态行，不动用户正在编辑的输入
+  onBackupState(snapshot) {
+    state.backup = snapshot;
+    if (this.#dialogBody?.querySelector(".settings-shell") && !dom.dialogOverlay.classList.contains("hidden")) {
+      this.#renderBackupStatus();
+    }
+  }
+
+  // 「立即备份」：不看脏标记备全部域，等本轮结束按结果提示；疑似丢库的域由 background 跳过
+  async #backupNow() {
+    const btn = this.#$("backupNowBtn");
+    const status = this.#$("backupStatus");
+    btn.disabled = true;
+    status.textContent = "正在备份…";
+    try {
+      const res = await services.bgMsg({ type: "BACKUP_RUN" });
+      if (!res || res.ok !== true) {
+        dialog.showToast(
+          res?.error === "BACKUP_DISABLED" ? "自动备份已关闭，请先打开开关" : `备份失败: ${res?.error || "未知错误"}`,
+          "error",
+        );
+        return;
+      }
+      const written = (res.done || []).filter((item) => !item.skipped).length;
+      const failed = res.failed || [];
+      const suspended = (res.suspended || []).length;
+      if (failed.length) {
+        dialog.showToast(`备份完成：${written} 个域已写入，${failed.length} 个域失败`, "error");
+      } else if (suspended) {
+        dialog.showToast(`备份完成：${written} 个域已写入，${suspended} 个域因条数异常已暂停`, "info");
+      } else {
+        dialog.showToast(`备份完成：${written} 个域已写入`, written ? "success" : "info");
+      }
+    } catch {
+      dialog.showToast("备份失败: 后台无响应", "error");
+    } finally {
+      // 结果同时经 BACKUP_STATE 广播到达；这里兜底重查，避免广播先于本页订阅到达时状态行停在旧值
+      services.bgMsg({ type: "BACKUP_GET_STATE" }).then((snap) => snap?.ok && this.onBackupState(snap));
     }
   }
 
@@ -777,8 +1027,8 @@ class Settings {
     return values;
   }
 
-  // 性能读数：整数项校验下限、不设上限；gridExtendThreshold / 窗口余量允许小数；
-  // 视频重试间隔按逗号/空格分隔的正整数列表读取。返回 null 表示校验失败（已 toast）
+  // 性能读数：下拉/数值项统一按 PERFORMANCE_SPEC 的上下限校验；保留的四项都为整数。
+  // 返回 null 表示校验失败（已 toast）
   #readPerformanceValues() {
     const values = {};
     for (const input of this.#dialogBody.querySelectorAll(".performance-input")) {
@@ -790,32 +1040,15 @@ class Settings {
         continue;
       }
       const raw = input.value.trim();
-      if (spec.list) {
-        const list = raw
-          .split(/[\s,，]+/)
-          .filter(Boolean)
-          .map((part) => Number(part));
-        if (
-          !list.length ||
-          list.some((value) => !Number.isInteger(value) || value < spec.min)
-        ) {
-          dialog.showToast(
-            `"${PERFORMANCE_LABELS[key] || key}" 需为 ≥${spec.min} 的整数列表，用逗号分隔`,
-            "error",
-          );
-          return null;
-        }
-        values[key] = list;
-        continue;
-      }
       const num = Number(raw);
-      const validNumber = spec.integer === false ? Number.isFinite(num) : Number.isInteger(num);
-      const meetsMin = spec.positive ? num > 0 : num >= spec.min;
-      if (!raw || !validNumber || !meetsMin) {
-        const kind = spec.integer === false ? "数" : "整数";
-        const bound = spec.positive ? ">0" : `≥${spec.min}`;
+      const belowMin = Number.isFinite(spec.min) && num < spec.min;
+      const aboveMax = Number.isFinite(spec.max) && num > spec.max;
+      if (!raw || !Number.isInteger(num) || belowMin || aboveMax) {
+        const range = Number.isFinite(spec.max)
+          ? `${spec.min}~${spec.max}`
+          : `≥${spec.min}`;
         dialog.showToast(
-          `"${PERFORMANCE_LABELS[key] || key}" 需为 ${bound} 的${kind}`,
+          `"${PERFORMANCE_LABELS[key] || key}" 需为 ${range} 的整数`,
           "error",
         );
         return null;
@@ -868,6 +1101,12 @@ class Settings {
     modeSwitch.addEventListener("change", () => {
       this.#pendingIndependent = modeSwitch.checked;
     });
+    // 自动备份「立即备份」：备全部域并等本轮结束；进行中由按钮禁用防重复
+    this.#$("backupNowBtn").addEventListener("click", () => this.#backupNow());
+    // 输出目录：选择 / 重新授权 / 恢复默认（选择与授权都必须在点击手势内直接调用）
+    this.#$("outputDirPickBtn")?.addEventListener("click", () => this.#pickOutputDir());
+    this.#$("outputDirReauthBtn")?.addEventListener("click", () => this.#reauthOutputDir());
+    this.#$("outputDirResetBtn")?.addEventListener("click", () => this.#resetOutputDir());
     // 缓存复制 + 顶部「刷新全部」（分发仍按 CACHE_ITEMS 单表）
     const cacheList = this.#$("settingsCacheList");
     if (cacheList) {
@@ -966,7 +1205,7 @@ class Settings {
       dialog.showToast("导入分块条数需为正整数", "error");
       return false;
     }
-    // 三个校准任务每批处理量：整数 + 上下界（任务条目上限，不是批间休息的请求数）
+    // 五个校准任务每批处理量：整数 + 上下界（任务条目上限，不是批间休息的请求数）
     for (const { label, key } of RUN_LIMIT_FIELDS) {
       const value = values[key];
       if (
@@ -981,28 +1220,22 @@ class Settings {
         return false;
       }
     }
-    // 回顾去重窗口：只校验正整数；不设上下限，内存/存储风险由设置页提示
-    if (!Number.isInteger(values.reviewDedupSeenMax) || values.reviewDedupSeenMax < 1) {
-      dialog.showToast("去重记忆窗口需为正整数", "error");
-      return false;
-    }
     // 外观/性能（卡片尺寸 + 滚动预载）：独立于运行参数，校验失败同样保持弹窗打开
     const appearanceValues = this.#readAppearanceValues();
     if (!appearanceValues) return false;
-    // 性能：网格首屏/续页/扩容/活动/预铺上限走 runtimeConfig（首屏与续页同步 background 页大小）；
+    // 性能：首屏条数与活动上限走 runtimeConfig（首屏同步 background 页大小）；
     // 滚动预载仍在 appearance 本地偏好里。保存前先记下旧值，用于判断是否需要收口当前网格
     const performanceValues = this.#readPerformanceValues();
     if (!performanceValues) return false;
+    // 自动备份与其余运行参数同一通道落库；background 收到 RELOAD_CONFIG 后按开关变化重排
+    const backupValues = this.#readBackupValues();
+    if (!backupValues) return false;
+    Object.assign(values, backupValues);
     const prevPerformance = runtimeConfig._cache || runtimeConfig.DEFAULTS;
-    const performanceChanged = Object.keys(performanceValues).some((key) => {
-      const next = performanceValues[key];
-      const prev = prevPerformance[key];
-      return Array.isArray(next)
-        ? !Array.isArray(prev) || next.join(",") !== prev.join(",")
-        : next !== prev;
-    });
+    const performanceChanged = Object.keys(performanceValues).some(
+      (key) => performanceValues[key] !== prevPerformance[key],
+    );
     Object.assign(values, performanceValues);
-    // 回顾去重窗口与其余运行参数同一通道落库；去重常开，无开关
     try {
       await runtimeConfig.save(values);
       const secUidInput = this.#dialogBody.querySelector("#settingsSecUid");

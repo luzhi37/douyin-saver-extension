@@ -4,7 +4,7 @@
 import { config, dom, state, store, services, runtimeConfig, appearance } from './core.js';
 import { theme } from './theme.js';
 import { search } from './components/search-bar.js';
-import { dialog } from './components/dialog.js';
+import { dialog, buildConfirmMessage } from './components/dialog.js';
 import { worksGrid } from './grids/works-grid.js';
 import { groups } from './data/groups.js';
 import { batch } from './data/batch.js';
@@ -20,8 +20,8 @@ import { worksViewModel } from './data/works-view-model.js';
 import { gridRegistry } from './grids/grid-registry.js';
 import { detail } from './components/detail.js';
 import { appShell } from './components/app-shell.js';
-import { randomReview } from './components/random-review.js';
 import { toolMenu } from './components/tool-menu.js';
+import { backupNotice } from './components/backup-notice.js';
 
 // 主网格高度观察器：保持强引用，避免仅靠 observer 自身存活（GC 后“屏→px”不再跟随布局）
 let gridBandObserver = null;
@@ -50,13 +50,19 @@ chrome.runtime.onMessage.addListener((message) => {
       taskDock.applyQueue(message.tasks);
       break;
     case "TASK_DONE":
+      // 批量取消族先本地摘卡（或登记兜底刷新）再进任务坞：保证坞显示完成时网格已同步
+      storeSync.onTaskDone(message);
       taskDock.onDone(message);
       break;
     case "STORE_CHANGED":
       // 合并/flush/头插/补拉全部交给 StoreSync；组合根只转发
       storeSync.onStoreChanged(message);
       break;
-    // 批量「取消并移除」由 Batch 经 taskDock.begin 的 onDone（#onCancelDone）收口，全局不处理
+    // 自动备份状态：存快照（设置页状态行）+ 丢库提醒浮层显隐
+    case "BACKUP_STATE":
+      settings.onBackupState(message);
+      backupNotice.apply(message);
+      break;
   }
 });
 
@@ -65,11 +71,11 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // ---------- 顶栏工具菜单入口的可用态：按域禁用不可用动作 ----------
-// 「校准」「同步」按当前域能力启用：校准 = works/followings/candidates，
-// 同步 = favorites/collections/followings，其余域禁用。保留占位并 disabled
-// 阻断点击，方法层的域守卫仍保留兜底。（「分组」入口已移至网格视窗顶部组别条内，
-// 回顾域随 .group-bar 整体隐藏，不再走工具菜单置灰）
-// 菜单按钮为纯图标：语义只挂 aria-label，不提供 tooltip，
+// 「校准」「扫描」「清理」按当前域能力启用：校准 = works/favorites/collections/followings/candidates，
+// 扫描 = favorites/collections/followings，清理 = favorites/collections/candidates，其余域禁用。
+// 保留占位并 disabled 阻断点击，方法层的域守卫仍保留兜底。（「分组」入口已移至网格
+// 视窗顶部组别条内，不再走工具菜单置灰）
+// 菜单项为纯图标：语义只挂 aria-label，不提供 tooltip，
 // 因此这里只切换 disabled（保留占位、阻断点击），方法层的域守卫仍保留兜底。
 function setToolAction(btn, disabled) {
   if (!btn) throw new Error("setToolAction: missing button");
@@ -79,32 +85,74 @@ function setToolAction(btn, disabled) {
 function syncToolActions() {
   const meta = config.DOMAINS_META[state.domain] || {};
   setToolAction(dom.btnToolCalibrate, !meta.canCalibrate);
-  setToolAction(dom.btnToolSync, !meta.canSync);
+  setToolAction(dom.btnToolSync, !meta.canScan);
+  setToolAction(dom.btnToolCleanup, !meta.canCleanup);
 }
 
-// 工具菜单「校准 / 同步」：按当前域路由到既有域操作，校准使用当前分组（默认「全部」）。
+// 工具菜单「校准 / 扫描 / 清理」：按当前域路由到既有域操作，校准使用当前分组（默认「全部」）；
+// 清理按当前域走对应比对（点赞/收藏 → 未关注作者作品，候选 → 已关注作者），自带确认弹窗与结果提示。
 async function runToolDomainAction(action) {
   const domain = state.domain;
   const meta = config.DOMAINS_META[domain] || {};
   if (action === "calibrate" && !meta.canCalibrate) return;
-  if (action === "sync" && !meta.canSync) return;
+  if (action === "scan" && !meta.canScan) return;
+  if (action === "cleanup" && !meta.canCleanup) return;
+  if (action === "cleanup") {
+    try {
+      await authorImport.runCleanup(domain);
+    } catch (err) {
+      dialog.showToast("操作失败：" + (err?.message || String(err)), "error");
+    }
+    return;
+  }
   let started = false;
   try {
     if (action === "calibrate") {
-      if (domain === "works") started = await sync.syncWorksDomain(state.currentGroupId);
-      else if (domain === "followings" || domain === "candidates") {
+      if (domain === "works" || domain === "favorites" || domain === "collections") {
+        started = await sync.calibrateWorkDomain(domain, state.currentGroupId);
+      } else if (domain === "followings" || domain === "candidates") {
         started = await sync.calibrateAuthors(domain, state.currentGroupId);
       }
-    } else if (action === "sync" && domain === "followings") {
+    } else if (action === "scan" && domain === "followings") {
+      if (backupNotice.isLost(domain) && !(await confirmScanOnLostDomain(domain))) return;
       started = await sync.syncFollowings();
-    } else if (action === "sync" && (domain === "favorites" || domain === "collections")) {
-      started = await domainScanSync.syncDomain(domain);
+    } else if (action === "scan" && (domain === "favorites" || domain === "collections")) {
+      if (backupNotice.isLost(domain) && !(await confirmScanOnLostDomain(domain))) return;
+      started = await domainScanSync.scanDomain(domain);
     }
   } catch (err) {
     dialog.showToast("操作失败：" + (err?.message || String(err)), "error");
     return;
   }
   if (started) dialog.showToast("任务已加入任务坞，可在右下角查看进度", "success");
+}
+
+// 丢库软提示：在疑似丢库的域上发起扫描前确认一次。不硬拦——空库扫描不会产出错误的
+// 「已取关」结论（没有可比对的存量），但会给每条记录盖新的 savedAt，而导入时 savedAt
+// 恒本地优先，先扫描再导入会让备份里原来的保存顺序永久失效（docs/08 §9）。
+// Enter / 默认按钮落在「先去恢复」；关闭弹窗（X / Esc）同样视为不扫描
+function confirmScanOnLostDomain(domain) {
+  const label = config.DOMAINS_META[domain]?.label || domain;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (go) => {
+      if (settled) return;
+      settled = true;
+      dialog.closeDialog();
+      resolve(go);
+    };
+    dialog.showDialog(
+      `先恢复${label}备份？`,
+      buildConfirmMessage(
+        `检测到${label}域数据异常，建议先导入备份再扫描。先扫描会让备份里原来的保存顺序失效。仍要现在扫描吗？`,
+      ),
+      [
+        { text: "先去恢复", primary: true, callback: () => finish(false) },
+        { text: "仍然扫描", ghost: true, callback: () => finish(true) },
+      ],
+      () => finish(false),
+    );
+  });
 }
 
 // ---------- DOM 事件绑定 ----------
@@ -137,8 +185,8 @@ document.addEventListener("keydown", (e) => {
 });
 
 // 全局快捷键：? 速查、B 进入/退出批量模式、批量模式 Ctrl+A 全选 /
-// Delete 删除 / I 入库 / M 移动到分组 / D 下载。输入框内一律不拦截；弹窗打开时跳过
-// ?/B/Ctrl+A/Delete/I/M/D，避免与弹窗交互重叠
+// Delete 删除 / M 移动到分组 / D 下载。输入框内一律不拦截；弹窗打开时跳过
+// ?/B/Ctrl+A/Delete/M/D，避免与弹窗交互重叠
 const isTypingTarget = (el) =>
   el instanceof HTMLElement && !!el.closest("input, textarea, select, [contenteditable]");
 // 输入中或任一覆盖层开启时，批量快捷键让位
@@ -167,16 +215,14 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     batch.handleBatchDelete();
   }
-  // 批量态操作快捷键：I 入库（关注域→候选域 / 点赞·收藏域→作品域）、M 移动到分组、
-  // D 下载已勾选。与 Delete 同款守卫（输入框/弹窗/详情打开时让位）；未勾选或不适用
-  // 的域由各方法自身早退兜底（与对应按钮的可用态一致）
+  // 批量态操作快捷键：M 移动到分组、D 下载已勾选。与 Delete 同款守卫（输入框/弹窗/
+  // 详情打开时让位）；未勾选或不适用的域由各方法自身早退兜底（与对应按钮的可用态一致）
   if (state.batchMode && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const actionKey = e.key.toLowerCase();
-    if (actionKey === "i" || actionKey === "m" || actionKey === "d") {
+    if (actionKey === "m" || actionKey === "d") {
       if (overlayBlocked(typing)) return;
       e.preventDefault();
-      if (actionKey === "i") batch.handleBatchSave();
-      else if (actionKey === "m") batch.handleBatchMove();
+      if (actionKey === "m") batch.handleBatchMove();
       else batch.handleBatchDownload();
       return;
     }
@@ -203,8 +249,6 @@ dom.mainGrid.addEventListener("mousedown", (e) => {
 dom.batchSelectAll.addEventListener("click", () => batch.handleBatchSelectAll());
 dom.batchDelete.addEventListener("click", () => batch.handleBatchDelete());
 dom.batchMove.addEventListener("click", () => batch.handleBatchMove());
-dom.batchSaveToWorks.addEventListener("click", () => batch.saveSelectedToWorks());
-dom.batchSaveToCandidates.addEventListener("click", () => batch.saveSelectedToCandidates());
 dom.batchDownload.addEventListener("click", () => batch.handleBatchDownload());
 dom.btnBatchDone.addEventListener("click", () => {
   if (state.batchMode) batch.handleBatchToggle();
@@ -212,15 +256,12 @@ dom.btnBatchDone.addEventListener("click", () => {
 
 dom.btnGroupManage.addEventListener("click", () => groups.showGroupManage());
 dom.btnToolCalibrate.addEventListener("click", () => runToolDomainAction("calibrate"));
-dom.btnToolSync.addEventListener("click", () => runToolDomainAction("sync"));
+dom.btnToolSync.addEventListener("click", () => runToolDomainAction("scan"));
+dom.btnToolCleanup.addEventListener("click", () => runToolDomainAction("cleanup"));
 
 dom.fileInput.addEventListener("change", (e) => importExport.handleImport(e));
 
 dom.btnSettings.addEventListener("click", () => settings.openPanel());
-
-// 回顾域的抽样入口为顶栏「随机替换」「随机增加」两按钮（校准/同步入口在导航轨，回顾域两者均禁用）
-dom.btnReviewRandom.addEventListener("click", () => randomReview.randomize());
-dom.btnReviewAppend.addEventListener("click", () => randomReview.append());
 
 dom.btnAuthorImport.addEventListener("click", () => authorImport.openDialog());
 
@@ -253,19 +294,24 @@ function purgeLegacyCoverCache() {
   dom.emptyState.classList.add("hidden");
   // 预加载运行时配置
   await runtimeConfig.load();
+  // 丢库提醒与备份状态不阻塞首屏：拉一次快照，之后靠 BACKUP_STATE 广播
+  services
+    .bgMsg({ type: "BACKUP_GET_STATE" })
+    .then((snap) => {
+      if (snap?.ok) {
+        settings.onBackupState(snap);
+        backupNotice.apply(snap);
+      }
+    })
+    .catch(() => {});
 
   // 外观/性能偏好（卡片尺寸 + 滚动预载）先落到 config 与 CSS 变量：必须早于侧栏初始化与首屏渲染，
   // 否则首批网格会按样式表兜底卡宽排版、再被设置值二次重排
   appearance.apply();
 
   sidebar.initSidebar();
-  // 探针队列在模块求值时按编译期默认值构造；runtimeConfig 已异步读回持久化值，
-  // 这里补一次配额热更新（活动上限等其余 config 值在首次渲染时直接读取）
-  appShell.applyProbeLimits();
   detail.initDetailEvents();
-  // 回顾域顶栏控件（来源 + 抽取数量）：回顾域下占据域/组别面包屑后的位置，变更即持久化
-  randomReview.initTopBarControls();
-  // 顶栏右端工具菜单（校准 / 同步 / 更多）：只绑开合与外点/Esc 收口，三枚按钮的动作在下方绑定
+  // 顶栏右端工具菜单（校准 / 扫描 / 清理 / 更多）：只绑开合与外点/Esc 收口，四枚按钮的动作在下方绑定
   toolMenu.init();
 
   // 离开扩展页面（切标签/最小化，页面转为隐藏）即暂停全部播放：
@@ -285,21 +331,6 @@ function purgeLegacyCoverCache() {
     },
     { passive: true },
   );
-  // 全量尾载 boost：滚动/输入只提前结束深休息，不改页序、不并发。
-  // 滚动用 rAF 节流，回调内不读布局；输入直接 boost（调度器内部只 resolve 等待者）。
-  let eagerBoostRaf = 0;
-  dom.mainGrid.addEventListener(
-    "scroll",
-    () => {
-      if (eagerBoostRaf) return;
-      eagerBoostRaf = requestAnimationFrame(() => {
-        eagerBoostRaf = 0;
-        services.boostEagerLoad();
-      });
-    },
-    { passive: true },
-  );
-  dom.searchInput.addEventListener("input", () => services.boostEagerLoad(), { passive: true });
   // resize 滑块必须 no-anim 瞬移回 active tab（直接传函数引用会把 Event 对象当 animated 实参）。
   // 全局 resize 只保留这一个 rAF 节流入口（组合根统一布线，app-shell 不再自挂监听）：
   // 窗口拖拽期每帧最多一次域滑块 + 分组 tab 掩码重算 + 侧栏档位重吸附
@@ -342,8 +373,6 @@ function purgeLegacyCoverCache() {
     // 旧域的分组名/顺序/计数立即作废；新域快照到达后由 renderGroupTabs 一次落正确值
     groups.clearForDomainSwitch();
     syncToolActions();
-    batch.syncSaveToWorksBtn();
-    batch.syncSaveToCandidatesBtn();
     // 分组快照先发：GET_DOMAIN_GROUPS 用原生 count，通常在 page-0 的 600 条记录读取前
     // 返回，分组栏先于搜索栏 K 成型；两者仍并行，grid 不被分组查询阻塞
     const groupsLoad = groups.renderGroupTabs();
@@ -363,7 +392,7 @@ function purgeLegacyCoverCache() {
     // 滚动已在 switchDomain 显式归零（尾部占位使 wipe clamp 不再触发）
   });
 
-  // 五个数据域的订阅回调同构（review 回顾域单独分支：数据到达需同步域相关控件）
+  // 五个数据域的订阅回调同构
   for (const domain of [...config.WORK_RECORD_DOMAINS, ...config.AUTHOR_RECORD_DOMAINS]) {
     store.on(domain, () => {
       if (state.domain !== domain) return;
@@ -373,13 +402,6 @@ function purgeLegacyCoverCache() {
       detail.syncNavCounter();
     });
   }
-  store.on("review", () => {
-    if (state.domain !== config.REVIEW_DOMAIN) return;
-    // 回顾批次来源可能是作品或作者：数据到达后同步搜索栏的域相关控件，再重渲视图
-    search.syncForDomain();
-    search.refreshGridView();
-    detail.syncNavCounter();
-  });
   store.on("groups", () => {
     groups.renderGroupTabs();
   });
@@ -476,4 +498,6 @@ function purgeLegacyCoverCache() {
   // 任务坞 FINISHING 行释放判据注入：本域 flush（整域重载）落笔才翻终态、出现
   // 「稍后删除/关闭」按钮——坞因关闭而消失时，网格刷新必已完成
   taskDock.setSettleWaiter((domain) => storeSync.waitDomainSettled(domain));
+  // 批量取消本地摘卡后清理已删项勾选（注入回调避免 store-sync 反向依赖 batch）
+  storeSync.setCancelSelectionCleaner((idSet) => batch.pruneRemovedSelection(idSet));
 })();

@@ -1,8 +1,8 @@
 # 03 · 虚拟网格：为什么几千条作品还能流畅滚动
 
-> 目的：理解“活动 DOM 上限 + 头部/尾部占位 + 整窗重挂”这套方案，以及它和普通虚拟列表的区别。
+> 目的：理解“活动 DOM 上限 + 头部/尾部占位 + 增量换窗”这套方案，以及它和普通虚拟列表的区别。
 >
-> 最后对照：2026-12-10 工作区源码。
+> 最后对照：2026-12-12 工作区源码。
 
 ## 1. 要解决的问题
 
@@ -44,10 +44,10 @@
 
 关键约束：
 
-- **可滚动宇宙 = 已加载条目**，即 `min(#totalSlots, #viewItems.length)`，不是首页 `total`。分页没到、或组计数与实际页数据不一致时，用 `total` 会让窗口冲进没有数据的尾部，整屏骨架，而且每重挂一次就把滚动空间往前推一段，表现为“永远滚不到底”。
-- **活动 DOM 硬上限** `GRID_MOUNT_MAX`（默认 600）。`#slots.length` 不允许长期超过它。
-- **非窗口化不变量**：当已加载条数 ≤ `GRID_MOUNT_MAX` 时，必须 `#headTrim === 0`，从顶部铺满；否则上滚会看到“无卡无骨架”的空白。
-- **窗口化时**：`padding-top` 代表窗口前的行，`padding-bottom` 代表已加载但未挂载的尾部行；三者按行取整之和维持总高度，滚动条不因重挂而变化。
+- **可滚动宇宙 = 已加载条目**，即 `min(#totalSlots, #viewItems.length)`，不是首页 `total`。分页没到、或组计数与实际页数据不一致时，用 `total` 会让窗口冲进没有数据的尾部，整屏骨架，而且每换窗一次就把滚动空间往前推一段，表现为“永远滚不到底”。
+- **活动 DOM 硬上限** `GRID_MOUNT_MAX`（默认 600）。它只是封顶，实际规模由**窗口容量**决定：`(视口行 + 2 × 余量行) × 列数`。
+- **非窗口化不变量**：当已加载条数 ≤ 当前窗口容量时，必须 `#headTrim === 0`，从顶部铺满；否则上滚会看到“无卡无骨架”的空白。
+- **窗口化时**：`padding-top` 代表窗口前的行，`padding-bottom` 代表已加载但未挂载的尾部行；三者按行取整之和维持总高度，滚动条不因换窗而变化。
 
 ## 4. 首次渲染：两段式铺设
 
@@ -55,11 +55,11 @@
 
 1. `stopAllMedia()`：wipe 前先停媒体，避免游离视频继续出声。
 2. 按 `itemKey` 收集旧窗口卡：同键且同对象才复用；骨架/占位可复用；同键但对象已替换不复用（防止旧内容）。
-3. 若活动槽位超过 `RENDER_SHELL_SWAP_MIN`，`GridRegistry.replaceContainer()` 做 O(1) 换壳：旧容器整树脱离渲染树，空闲帧分批销毁；否则小列表直接 `innerHTML` 清空。
+3. 同步清空容器（`innerHTML = ""`）。活动 DOM 只有窗口规模（几百张），清空代价与总条目数无关，不需要换壳或分批销毁。
 4. `#resetRenderState()`、`#applyLayout()`：重置观察器/队列，落自适应列数和卡宽。
-5. `#totalSlots = max(totalSlots, items.length)`；`slotCount = min(#totalSlots, premountCap, GRID_MOUNT_MAX)`。
-6. 首段同步挂载 `RENDER_CHUNK_SIZE` 张卡；余量在游离 `DocumentFragment` 里按 `RENDER_BUILD_BUDGET_MS` 分帧拼装，拼完一次挂载。容器全程只经历 2 次插入，避免“逐帧追加、每帧全容器重排”。
-7. `#finishRender()`：接观察器、铺尾部占位、收口初始滚动位置。
+5. `#totalSlots = max(totalSlots, items.length)`；`slotCount = min(#totalSlots, #windowCapacity())`。窗口容量 = `min(GRID_MOUNT_MAX, (2 × 余量行 + 视口行) × 列数)`；作者域首批卡落 DOM 后实测行高再收口。
+6. 首段同步挂载 `CHUNK_SIZE` 张卡；余量在游离 `DocumentFragment` 里按 `FRAME_BUDGET_MS` 分帧拼装，拼完一次挂载。容器全程只经历 2 次插入，避免“逐帧追加、每帧全容器重排”。首段挂载后作者域才量得到行高，此时按真实窗口容量裁掉尚未拼装的余量（不回退已上屏卡）。
+7. `#finishRender()`：铺尾部占位，下一帧收口窗口。骨架/占位卡在挂载时已交给填充观察圈；复用的已填充卡不观察。
 
 为什么首段要同步：数据到了要立刻出画面；余量可以晚一点，但不能在容器里一帧一帧长出来。
 
@@ -69,30 +69,37 @@
 
 `#onGridScroll()` 在 scroll 事件时刻比较本帧与上帧 `scrollTop`：
 
-- 差值 > `FAST_SCROLL_THRESHOLD`（300px）→ `#scrollFast = true`；
-- 快滚期冻结填充/降级，只保留必要的占位与窗口维护；
-- 停稳由 `#scheduleSettleCheck()` 检测：滚动静止一帧后 `#refillBand()` + `#syncWindow()`；
+- 差值 > `FAST_SCROLL_THRESHOLD`（300px）→ `#scrollFast = true`。判定只在事件时刻做，rAF 侧的读取者（窗口维护、停稳轮询、填充 drain）一律不推进基准；
+- 快滚期冻结填充与窗口换位，只在“视口完全出窗”时换窗；
+- 停稳由 `#scheduleSettleCheck()` 检测：某个 rAF 帧内没有新的 scroll 事件即停稳 → 转出快滚态、`#refillBand()`（丢积压 + 视口带区直填：复用 `#scanBand` 已读 rect 把骨架分“视口内 / 其余”两组，视口内先入队，其余保持带区文档序；drain 仍 FIFO）、`#syncWindow()`、起跑填充 drain。滚轮平滑滚动达不到快滚阈值，但积压丢弃与带区直填同样需要，所以与快滚共用这一条通道；
 - 程序化写 `scrollTop`（锚点补偿/回顶）通过 `noteProgrammaticScroll()` 标记 150ms 窗口，不误判为用户快滚。
 
-### 5.2 接近底部：扩容
+### 5.2 已加载未挂载的条目怎么出现
 
-`#extendIfNeeded()`：
+窗口 = 视口 + 上下余量行。视口滚近窗口边缘时，`#syncWindow()` 把窗口整体挪到以视口为中心的位置，新进入窗口的条目由快照（`#viewItems` + `#itemMap`）按键铺真卡。
 
-- 以已加载条目为界，计算 `known = min(#totalSlots, #viewItems.length)`；
-- 内容底距视口底不足 `GRID_EXTEND_THRESHOLD` 屏时扩容；
-- 目标 `next = min(windowMax, slots*2, slots+GRID_EXTEND_STEP)`；
-- 有尾部占位时，按 `#slotsToReach()` 计算“覆盖视口 + 裕量”所需槽位，单步受 `GRID_EXTEND_JUMP_STEP` 限制，未覆盖则下一帧继续；
-- 扩容从快照按锚点取后继：活动 DOM 有上限后，“已加载未挂载”的条目靠这条路径铺真卡，占位卡只用于页还没到达的槽位。
+没有单独的“扩容”路径：向尾部追加槽位与换窗职责重叠（换窗本身就有头有尾），一条路径即可。
 
-### 5.3 视口离开窗口：整窗重挂
+### 5.3 视口离开窗口：增量换窗
 
 `#syncWindow()`：
 
-- 舒适带按视口行数的 `GRID_WINDOW_SCREENS` 倍，上下对称，最小 8 行；
-- 视口在窗口舒适带内：不重挂，留半幅滞回，避免小幅滚动反复重建；
-- 视口完全离开窗口：`#remountWindow(targetRow)` 整块重挂到视口位置；
-- 快滚期只有“视口已完全离开窗口”才重挂，避免露出占位空白；
-- 重挂后 `#headTrim = start`，`#syncHeadPad()` 写 `padding-top`，`#syncTailReserve()` 写 `padding-bottom`，总高度不变；代码再按 `shift = 新头部占位 − 旧头部占位 − (新行 − 旧行) × 行高` 精确平移 `scrollTop`，保持视口内同一批卡原位。只依赖 padding 保持位置会随虚拟行数累积行高舍入误差（源码注释实测约 1600 行偏 50px）。
+- 舒适带按视口行数的 `GRID_WINDOW_SCREENS` 倍，上下对称，最小 8 行；窗口总行数 = 视口行 + 2 × 余量，换窗时按这个容量铺卡（不固定 600 张，`GRID_MOUNT_MAX` 只作硬封顶）；
+- 视口在窗口舒适带内：不换窗，留半幅滞回，避免小幅滚动反复重建；
+- 视口完全离开窗口：`#remountWindow(targetRow)` 立即换窗，否则整屏占位空白；
+- 快滚期只有“视口已完全离开窗口”才换窗；
+- 窗口规模与容量失配（头插撑过容量、批量删除后没铺满、改列数）：换到满窗；
+- 已到列表末尾：继续下滚不再换窗，否则每滚一行就重建一次。
+
+`#remountWindow(startRow)` 是增量执行的（`#slideWindow`）：
+
+- 算出新旧窗口的重叠段；
+- 重叠区的卡**原地不动**：不脱 DOM、不重新插入，封面/媒体状态/观察器登记全部保留；
+- 只摘掉离开窗口的头尾（`#detachSlot`：停媒体 → 注销观察 → 脱 DOM），给进入窗口的头尾铺骨架并交给填充圈；
+- 换窗前逐槽校验“槽位 ↔ 快照”对位，对不上则不动 DOM，退回 `#rebuildWindow`（按 `itemKey` 搬运原节点的整窗重建）自愈；
+- 换窗后 `#headTrim = start`，写 `padding-top`，`#syncTailReserve()` 写 `padding-bottom`，总高度不变；再按 `shift = 新头部占位 − 旧头部占位 − (新行 − 旧行) × 行高` 精确平移 `scrollTop`，保持视口内同一批卡原位。只依赖 padding 保持位置会随虚拟行数累积行高舍入误差（源码注释实测约 1600 行偏 50px）。
+
+为什么要增量：整窗 `replaceChildren` 等于把每个搬运节点逐个摘下再插回，全部已挂卡重付一遍拆卸与布局，是滚动期最大的单笔开销（源码注释实测约为增量的 5 倍）。
 
 ### 5.4 尾部占位
 
@@ -106,12 +113,13 @@ reserve    = max(0, (ceil(known/cols) - #headRows - ceil(slots/cols)) * rowH)
 
 写入 `container.style.paddingBottom`。它只覆盖**已加载**条目，未加载尾部保持滚动不可达；分页到达后 `known` 增长，滚动条总长自然增长，不会“done 时突然跳一下”。
 
-## 6. 填充、降级与封面探针
+## 6. 填充与封面探针
 
-网格只负责“结构卡”。内容填充由两个观察圈驱动：
+网格只负责“结构卡”。内容填充由一个观察圈驱动：
 
-- **填充圈** `#fillObserver`：骨架进入滚动口 + `OBSERVER_ROOT_MARGIN` 时入队，按帧预算 `FILL_FRAME_BUDGET_MS` 填充；
-- **卸载圈** `#unloadObserver`：完整卡滚出滚动口 + `UNLOAD_ROOT_MARGIN` 时降级回骨架，释放重内容；快滚期冻结，停稳后按 `DEMOTE_FRAME_BUDGET_MS` 分批执行。
+- **填充圈** `#observer`：骨架进入滚动口 + `OBSERVER_ROOT_MARGIN` 时入队，按帧预算 `FRAME_BUDGET_MS` 填充；快滚期 drain 让路，停稳后由收口重新起跑。
+
+主网格没有“卸载圈”：活动 DOM 已被窗口容量封顶，卡片滚远后随窗口一起摘除，不需要再“滚远降级回骨架”。侧边作品栏是另一套虚拟列表，仍保留卸载圈（`UNLOAD_ROOT_MARGIN` 只作用于它）。
 
 封面/头像由 `createProbeQueue` 统一调度：
 
@@ -123,7 +131,7 @@ reserve    = max(0, (ceil(known/cols) - #headRows - ceil(slots/cols)) * rowH)
 
 源码注释里的实测：2Mbps 下，一屏 6 张 note 封面如果和预取抢连接，可能 >30s 才出图；拖滑块远跳时，15 张落点封面排在 446 个旧任务后面，17.6s 才一起出图。可见优先 + 全队列扫描就是针对这两个问题。
 
-## 7. 宽度变化与换壳
+## 7. 宽度变化
 
 ### 7.1 自适应卡宽
 
@@ -142,41 +150,35 @@ reserve    = max(0, (ceil(known/cols) - #headRows - ceil(slots/cols)) * rowH)
 - 调用方在 mutate 前登记 `#resizeAnchor`（例如被点击的卡）；
 - `ResizeObserver` 回调里在布局洁净时测量；
 - 计算锚点相对内容的位置变化，补偿 `scrollTop`；
-- 当帧跳过扩容/窗口重挂，避免“锚点补偿”和“占位重算”互相打架。
+- 当帧跳过换窗，避免“锚点补偿”和“窗口重算”互相打架。
 
-### 7.3 O(1) 换壳
+### 7.3 事件与观察绑在稳定节点上
 
-`render()` 发现活动槽位超过 `RENDER_SHELL_SWAP_MIN` 时：
-
-- `GridRegistry.replaceContainer()` 创建一个新的 `.main-container`，`replaceWith` 旧壳；
-- 所有网格实例 `attachContainer(fresh)`；
-- 旧壳交给 `destroyDetached()`，每轮 8ms 分批拆卸，剩余交 `requestIdleCallback`。
-
-事件委托和 `ResizeObserver` 绑在稳定的 `#mainGrid` 上，换壳不需要重绑。
+网格容器的点击委托、scroll 监听和 `ResizeObserver` 都绑在 `#mainGrid`（滚动容器）上，不绑 `#mainContainer`：五个网格实例共用同一个滚动容器，而容器内容在切域/切组/整渲时会被整个清空重铺。绑在稳定节点上，这些监听不需要随内容重建重绑。
 
 ## 8. 常见错误与不变量
 
 1. **用首页 total 当窗口上界**：分页没到时会铺出永不填充的骨架，而且滚动空间越推越远。只能用 `min(totalSlots, viewItems.length)`。
-2. **混淆视图下标和窗口下标**：`fillSlots(startIndex)` 要减 `#headTrim`；`#extendSlotsTo` 的目标也要先换算到窗口系。混用会多铺 `headTrim` 张占位卡。
+2. **混淆视图下标和窗口下标**：`fillSlots(startIndex)` / `insertItems(index)` 的入参是视图下标，落槽要减 `#headTrim`；换窗的 `start` 是视图下标、行号要乘列数。混用会多铺 `headTrim` 张占位卡。
 3. **非窗口化却保留 `#headTrim > 0`**：上滚整屏空白。删除/缩短后必须 `#remountWindow(0)`。
-4. **整窗重克隆**：重叠区要按 key 搬运节点；只有对象替换才重建，否则封面/媒体状态全丢。
+4. **换窗时把重叠区的卡摘下重插**：增量换窗的红利全在“重叠区原地不动”；`replaceChildren` 等于全部重拆重插，整窗重克隆更糟（视口内瞬间回灰、封面/媒体状态全丢）。
 5. **在临时 `display:none` 的容器里测量**：`offsetWidth=0`，写回几何会把布局打坏；退出详情后再无动画重测。
 6. **逐项 `getBoundingClientRect` 判可见**：滚动热路径上会反复强制同步布局；只能用 IO 集合查表。
 7. **改回“预挂/后台补铺余量卡”**：尾部占位是纯 style 写入，零卡片追加；预挂余量卡会让每次容器追加都触发全网格重排。
-8. **在快滚期做 DOM 变更**：头插、降级、扩容都要让路；否则落点会闪、滑块会抖。
+8. **在快滚期做 DOM 变更**：头插、填充、换窗（视口完全出窗除外）都要让路；否则落点会闪、滑块会抖。
+9. **整渲后不建填充观察器**：观察器非空同时是“实例活跃”的判据。整屏都是复用的已填充卡时没有骨架可观察，若等到“有骨架才建”，重渲后的网格会被当成非活跃——改宽被丢、停稳不收口。
 
 ## 9. 这条链里的优化措施
 
 | 措施 | 解决的问题 | 代价 / 边界 |
 |---|---|---|
-| 活动 DOM 上限 600 | 改宽/折叠/删除的 O(N) 成本与总条目数解耦 | 窗口重挂有成本；上限可配置 |
+| 活动 DOM 上限 600 | 改宽/折叠/删除的 O(N) 成本与总条目数解耦 | 换窗有成本；上限可配置 |
 | 两段式渲染 + Fragment | 避免逐帧追加导致的 O(N²) 布局 | 首段之外的内容晚一点出现 |
 | 尾部占位 | 滚动条首帧就是终值，滚动中不增长 | 未加载尾部不可达，必须等分页 |
-| 头部占位 + 整窗重挂 | 活动 DOM 恒定，滚动空间不变 | 重挂要精确换算行号 |
+| 头部/尾部占位 + 增量换窗 | 活动 DOM 恒定，滚动空间不变 | 换窗要精确换算行号并校验对位 |
 | 节点按 key 复用 | 避免整屏回灰、封面重探 | 同键但对象替换必须重建 |
-| O(1) 换壳 | 清空大列表不产生长任务 | 旧壳空闲销毁，短时内存双份 |
 | 可见优先探针 | 屏内封面不被预取饿死 | 每帧扫全队列，依赖 O(1) 可见性查表 |
-| 快滚冻结 + 停稳收口 | 滚动期不填充/不降级，避免抖动 | 停稳后集中处理，需分帧预算 |
+| 快滚冻结 + 停稳单通道收口 | 滚动期不填充、不换窗，避免抖动 | 停稳后集中处理，需分帧预算 |
 | 程序化滚动标记 | 锚点补偿不被误判为用户快滚 | 150ms 窗口，超时回退常规判定 |
 
 ## 10. 怎么验证
@@ -193,8 +195,8 @@ reserve    = max(0, (ceil(known/cols) - #headRows - ceil(slots/cols)) * rowH)
 ## 11. 留给自己的问题
 
 - 当前行高按“列数 × 卡宽 × 间距”缓存，卡片内容高度是否始终一致？如果未来卡片支持不同高度，尾部占位公式需要怎么改？
-- `#syncWindow()` 在快滚期只在“视口完全离开窗口”时重挂；如果用户拖得极快，窗口边缘的占位空白会不会被看到？源码用“完全离开”作为阈值，是否足够？
-- `RENDER_SHELL_SWAP_MIN=300` 是经验值。小列表换壳反而制造额外容器；这个阈值是否应跟卡宽/设备性能联动？
+- `#syncWindow()` 在快滚期只在“视口完全离开窗口”时换窗；如果用户拖得极快，窗口边缘的占位空白会不会被看到？源码用“完全离开”作为阈值，是否足够？
+- 增量换窗的对齐校验一旦失败就整窗重建兜底。实测的正常滚动、增删、改宽都没触发过兜底，但「槽位 ↔ 快照」对位在所有边界路径下是否恒成立，还缺一个系统性证明。
 - 探针队列每帧扫全队列是 O(队列长)，当前队列上限 400；如果未来图片更多，是否需要分桶索引？
 - 尾部占位只覆盖已加载条目，未加载尾部不可达。用户拖到最底部时，是否会误以为“没有更多”，而不是“还在加载”？UI 上如何区分？
 
@@ -202,13 +204,11 @@ reserve    = max(0, (ceil(known/cols) - #headRows - ceil(slots/cols)) * rowH)
 
 | 位置 | 作用 |
 |---|---|
-| `options/grids/virtual-grid.js` `render()` | 两段式铺设、换壳、节点复用 |
+| `options/grids/virtual-grid.js` `render()` | 两段式铺设、节点复用、同步清空 |
 | `options/grids/virtual-grid.js` `#onGridScroll()` / `#scheduleSettleCheck()` | 快滚判定、停稳收口 |
-| `options/grids/virtual-grid.js` `#extendIfNeeded()` / `#extendSlotsTo()` | 接近底部扩容、键控铺卡、远跳追赶 |
-| `options/grids/virtual-grid.js` `#syncWindow()` / `#remountWindow()` | 活动窗口维护、头部/尾部占位 |
+| `options/grids/virtual-grid.js` `#syncWindow()` / `#remountWindow()` / `#slideWindow()` | 活动窗口维护、增量换窗、头部/尾部占位 |
 | `options/grids/virtual-grid.js` `#syncTailReserve()` / `#syncHeadPad()` | 滚动条总长与窗口外占位 |
 | `options/grids/virtual-grid.js` `fillSlots()` / `insertItems()` / `removeItems()` | 视图坐标与槽位坐标换算、局部增删 |
 | `options/grids/grid-layout.js` `computeGridLayout()` | 自适应列数/卡宽 |
-| `options/grids/grid-registry.js` `replaceContainer()` / `destroyDetached()` | O(1) 换壳、空闲销毁 |
 | `options/grids/probe-queue.js` `createProbeQueue()` | 可见优先的封面/头像探针调度 |
-| `options/core.js` `GRID_MOUNT_MAX` / `GRID_EXTEND_*` / `FAST_SCROLL_THRESHOLD` | 网格运行时参数 |
+| `options/core.js` `GRID_MOUNT_MAX` / `FAST_SCROLL_THRESHOLD` | 网格运行时参数 |

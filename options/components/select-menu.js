@@ -12,6 +12,8 @@ export class SelectMenu {
   #options;
   #optionAttr;
   #onSelect;
+  #announceValue;
+  #baseLabel;
   #activeIndex = 0;
   #isOpen = false;
   #onClickHandler = (e) => this.#onClick(e);
@@ -20,12 +22,16 @@ export class SelectMenu {
     if (this.#isOpen && !this.#el.contains(e.target)) this.close();
   };
 
-  constructor(el, onSelect, { optionAttr = "data-value" } = {}) {
+  constructor(el, onSelect, { optionAttr = "data-value", announceValue = false } = {}) {
     this.#el = el;
     this.#menu = el?.querySelector(".sb-scope-menu") || null;
     this.#valueEl = el?.querySelector(".sb-scope-value") || null;
     this.#options = el ? Array.from(el.querySelectorAll(".sb-scope-option")) : [];
     this.#optionAttr = optionAttr;
+    // 图标触发器（顶栏类型/排序）没有可见文案：当前值并入 aria-label 兜住读屏与自动化；
+    // 带文案的选择器不开此开关，aria-label 保持 HTML 里写死的只读语义
+    this.#announceValue = announceValue === true;
+    this.#baseLabel = el?.getAttribute("aria-label") || "";
     // onSelect 可选：本类对外复用，允许只读展示实例不传回调
     this.#onSelect = typeof onSelect === "function" ? onSelect : () => {};
     if (!this.#menu || this.#options.length === 0) return;
@@ -47,6 +53,7 @@ export class SelectMenu {
         opt.classList.remove("active");
         opt.setAttribute("aria-selected", "false");
       });
+      this.#syncAriaLabel(fallback);
       return;
     }
     this.#activeIndex = index;
@@ -55,7 +62,9 @@ export class SelectMenu {
       opt.classList.toggle("active", on);
       opt.setAttribute("aria-selected", String(on));
     });
-    if (this.#valueEl) this.#valueEl.textContent = this.#options[index].textContent.trim();
+    const text = this.#options[index].textContent.trim();
+    if (this.#valueEl) this.#valueEl.textContent = text;
+    this.#syncAriaLabel(text);
     if (this.#isOpen) this.#setActive(index);
   }
 
@@ -91,6 +100,13 @@ export class SelectMenu {
   toggle() {
     if (this.#isOpen) this.close();
     else this.open();
+  }
+
+  // 图标触发器没有可见文案：把当前值并入 aria-label（「作品类型：视频」），读屏与自动化
+  // 仍能读到选中态；带文案的选择器不开此开关，aria-label 维持 HTML 的只读语义
+  #syncAriaLabel(text) {
+    if (!this.#announceValue || !this.#el || !this.#baseLabel) return;
+    this.#el.setAttribute("aria-label", text ? `${this.#baseLabel}：${text}` : this.#baseLabel);
   }
 
   // 选中勾选走 sprite 图标，不用字体 ✓（字形随字体漂移、贴边且不可控）；
@@ -187,7 +203,9 @@ export class SelectMenu {
       item.classList.toggle("active", on);
       item.setAttribute("aria-selected", String(on));
     });
-    if (this.#valueEl) this.#valueEl.textContent = opt.textContent.trim();
+    const text = opt.textContent.trim();
+    if (this.#valueEl) this.#valueEl.textContent = text;
+    this.#syncAriaLabel(text);
     this.#onSelect(opt);
     this.close({ focus: true });
   }

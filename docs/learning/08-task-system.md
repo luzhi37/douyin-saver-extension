@@ -186,7 +186,9 @@ try {
 
 | kind | 入口 | 说明 |
 |---|---|---|
-| `syncWorks` | `SYNC_WORKS` | 重取已存作品详情，update-only |
+| `syncWorks` | `SYNC_WORKS`（domain=works） | 校准作品详情，update-only |
+| `calibrateFavorites` | `SYNC_WORKS`（domain=favorites） | 校准点赞详情，update-only |
+| `calibrateCollections` | `SYNC_WORKS`（domain=collections） | 校准收藏详情，update-only |
 | `scanFavorites` | `FETCH_FAVORITES` | 扫描点赞列表 |
 | `scanCollections` | `FETCH_COLLECTION` | 扫描收藏列表 |
 | `syncFollowings` | `FETCH_FOLLOWING` | 扫描关注列表 |

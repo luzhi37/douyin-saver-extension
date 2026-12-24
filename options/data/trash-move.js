@@ -19,7 +19,9 @@ export function applyTrashMoveLocal(domain, ids, trashGroupId) {
   };
   if (utils.isAuthorRecordDomain(domain)) {
     if (state.currentGroupId === trashGroupId) return reload();
-    if (state.currentGroupId !== "all") {
+    if (state.currentGroupId === "all") {
+      store.updateAuthorGroupSilent(domain, idSet, trashGroupId);
+    } else {
       store.removeAuthorRecordsSilent(domain, idSet);
       grid.removeItems(idSet);
     }

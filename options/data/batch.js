@@ -11,13 +11,10 @@ import { applyTrashMoveLocal as applyTrashMoveLocalFn } from './trash-move.js';
 
 
 // ---------- 批量文案 ----------
-// 单元名唯一口径：回顾域按 reviewKind；作者域按域；作品型三域默认「作品」，
+// 单元名唯一口径：作者域按域；作品型三域默认「作品」，
 // labelForWork=true 时取域名 label（移动/下载等以域为单位的文案）。
 function unitName({ labelForWork = false } = {}) {
   const domain = state.domain;
-  if (domain === config.REVIEW_DOMAIN) {
-    return state.reviewKind === "authors" ? "回顾作者" : "回顾作品";
-  }
   if (utils.isAuthorRecordDomain(domain)) {
     return domain === "candidates" ? "候选作者" : "关注者";
   }
@@ -107,15 +104,28 @@ class Batch {
     if (dom.batchTotal) dom.batchTotal.textContent = String(view.length);
     dom.batchCount.closest(".batch-bar-count")?.setAttribute("aria-label", `已选 ${count} / ${view.length} 项`);
     const noneSelected = count === 0;
-    // 回顾域禁用分组：批量「移动」入口整体隐藏（M 快捷键在 handleBatchMove 内再守卫）
-    dom.batchMove.classList.toggle("hidden", state.domain === config.REVIEW_DOMAIN);
     dom.batchMove.disabled = noneSelected;
     dom.batchDelete.disabled = noneSelected;
-    this.syncSaveToWorksBtn();
-    this.syncSaveToCandidatesBtn();
     this.syncDownloadBtn();
     // 全选按钮的图标与无障碍名称随“当前视图是否全选”同步（单选/取消也能立即回正）
     this.#setSelectAllBtn(view.length > 0 && count === view.length);
+  }
+
+  // 远端批量取消收口后，仅从选中集剔除「已成功本地删除」的 id：失败/未处理保留项继续勾选。
+  // 被删卡片的 DOM 已由网格 removeItems 摘除，锚点若指向已删卡则复位（未删不动锚点）。
+  pruneRemovedSelection(idSet) {
+    if (!idSet || idSet.size === 0) return;
+    let changed = false;
+    for (const id of idSet) {
+      const key = String(id);
+      if (state.selectedIds.has(key)) {
+        state.selectedIds.delete(key);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (this.anchorId && idSet.has(String(this.anchorId))) this.#resetAnchor();
+    this.syncSelectionUI();
   }
 
   // 从勾选框反查所属条目 id（作品卡 data-aweme-id / 关注卡 data-uid）
@@ -136,16 +146,23 @@ class Batch {
     const ids = Array.from(state.selectedIds);
     const domain = state.domain;
     const isAuthorRecord = utils.isAuthorRecordDomain(domain);
-    const isReview = domain === config.REVIEW_DOMAIN;
 
     const res = await serviceFn(ids, isAuthorRecord);
     // 失败即抛、不动选区：确认弹窗的 catch 统一反馈，选中项保留可重试
     if (!res || res.ok !== true) throw new Error(res?.error || "OPERATION_FAILED");
 
+    // 作者域删除 = 成员资格变更：先摘本地主键集（作品卡作者 chip 与侧栏作者头共用的
+    // 成员资格源），再通知侧栏作者头收口按钮态/成员域 chip——侧栏是跨域常驻工作区，
+    // 主网格删掉当前作者后不能等下次打开才回正。移动只在域内换分组，成员资格不变
+    if (isAuthorRecord && kind === "delete") {
+      store.dropAuthorUids(domain, ids);
+      store.notify("author-records-removed", { domain, uids: ids });
+    }
+
     // authorCount 完整作者视图：本地增量收口，不再整域重载——
     // 删除=摘卡并递减作者计数；移动离开当前分组=摘卡（不影响「全部」总数）；
     // 移动落「全部」或同组=只改分组归属，网格零变化。顺序稳定到下次显式重排
-    if (!isReview && !isAuthorRecord && worksViewModel.isAuthorViewPatchable()) {
+    if (!isAuthorRecord && worksViewModel.isAuthorViewPatchable()) {
       const idSet = new Set(ids);
       const grid = gridRegistry.forDomain(domain);
       if (kind === "move") {
@@ -183,7 +200,7 @@ class Batch {
 
     // authorCount 视图不完整/加载中：游标与本地顺序不可混用，整域重载兜底
     //（重载只清选区与 Shift 锚点，批量模式保留）
-    if (!isReview && !isAuthorRecord && worksViewModel.isAuthorOrderActive()) {
+    if (!isAuthorRecord && worksViewModel.isAuthorOrderActive()) {
       state.selectedIds.clear();
       this.#resetAnchor();
       this.#clearAllCheckboxes();
@@ -198,16 +215,13 @@ class Batch {
     this.#resetAnchor();
 
     const grid = gridRegistry.forDomain(domain);
-    const idKey = state.reviewKind === "authors" ? "uid" : "awemeId";
     // 作品域移动（conditionallyRemove=true）只移出当前分组，「全部」总数不变
-    const removeSilent = isReview
-      ? (idSet) => store.removeReviewItemsSilent(idSet, idKey)
-      : isAuthorRecord
-        ? (idSet) => store.removeAuthorRecordsSilent(domain, idSet)
-        : (idSet) =>
-            store.removeWorkRecordSilent(domain, idSet, {
-              adjustAllTotal: !conditionallyRemove,
-            });
+    const removeSilent = isAuthorRecord
+      ? (idSet) => store.removeAuthorRecordsSilent(domain, idSet)
+      : (idSet) =>
+          store.removeWorkRecordSilent(domain, idSet, {
+            adjustAllTotal: !conditionallyRemove,
+          });
     if (!conditionallyRemove || state.currentGroupId !== "all") {
       removeSilent(new Set(ids));
       grid.removeItems(new Set(ids));
@@ -228,11 +242,6 @@ class Batch {
   }
 
   deleteSelected() {
-    if (state.domain === config.REVIEW_DOMAIN) {
-      return this.#executeBatchOp((ids) =>
-        services.deleteReviewItems(state.reviewSourceDomain, ids),
-      );
-    }
     return this.#executeBatchOp((ids, isAuthorRecord) =>
       isAuthorRecord
         ? services.deleteAuthorRecords(state.domain, ids)
@@ -241,12 +250,6 @@ class Batch {
   }
 
   moveSelected(targetGroupId) {
-    if (state.domain === config.REVIEW_DOMAIN) {
-      return this.#executeBatchOp(
-        (ids) => services.moveReviewItems(state.reviewSourceDomain, ids, targetGroupId),
-        { conditionallyRemove: true, kind: "move", targetGroupId },
-      );
-    }
     return this.#executeBatchOp(
       (ids, isAuthorRecord) =>
         isAuthorRecord
@@ -261,7 +264,7 @@ class Batch {
   }
 
   updateCheckboxDOM(checkboxEl, isSelected) {
-    if (!checkboxEl) return; // 骨架卡无勾选框（模板本不含、降级即移除）：批量点击直启路径容错
+    if (!checkboxEl) return; // 骨架卡无勾选框（模板本不含）：批量点击直启路径容错
     // 勾选图标为静态 SVG 恒驻勾选框内（workCardTemplate / authorCheckboxTemplate），
     // 显隐随 .checked 由 CSS 翻转，不再注入 innerHTML
     checkboxEl.classList.toggle("checked", isSelected);
@@ -422,19 +425,6 @@ class Batch {
   async handleBatchDelete() {
     if (this.selectedCount() === 0) return;
     const count = this.selectedCount();
-    // 回顾域：只从回顾批次移除引用，来源域数据保留
-    if (state.domain === config.REVIEW_DOMAIN) {
-      const name = unitName();
-      dialog.confirmTask({
-        title: "确认移除",
-        message: `确定从回顾批次移除选中的 ${count} 个${name}？来源域数据不会被删除。`,
-        progressTitle: "正在移除…",
-        progressHtml: `<p>正在移除 ${count} 个${name}…</p>`,
-        task: () => this.deleteSelected(),
-        successText: `已移除 ${count} 个${name}`,
-      });
-      return;
-    }
     // 点赞/收藏域：移除 = 取消远端点赞/收藏 + 删本地（长任务链路）
     if (config.WORK_RECORD_DOMAINS.includes(state.domain) && state.domain !== "works") {
       await this.cancelAndRemoveSelected();
@@ -452,7 +442,8 @@ class Batch {
   }
 
   // 点赞/收藏域批量「取消并移除」：CANCEL_FAVORITES/CANCEL_COLLECTION { awemeIds, domain, taskId }
-  // → 任务坞统一进度/终态 → TASK_DONE 的 onDone 做本地摘卡与结果 toast
+  // → 任务坞统一进度/终态与唯一结果 toast；各打开的管理页由 StoreSync.onTaskDone 按
+  // TASK_DONE.deletedIds 在坞翻终态前同步本地摘卡（不依赖发起页私有回调，跨页面一致）。
   async cancelAndRemoveSelected() {
     const domain = state.domain;
     const isFavorites = domain === "favorites";
@@ -494,7 +485,6 @@ class Batch {
             begin: {
               kind, domain, total: ids.length,
               hint: `已选 ${ids.length} 个作品`,
-              onDone: (msg) => this.#onCancelDone(domain, actionLabel, msg),
             },
             closeFirst: true,
             payload: { type: cancelType, awemeIds: ids, domain },
@@ -504,64 +494,8 @@ class Batch {
     ]);
   }
 
-  // 终态：按 deletedIds（实删数）本地摘卡（authorCount 视图走 preserveAuthorOrder），刷新计数并 toast
-  #onCancelDone(domain, actionLabel, msg) {
-    const deletedIds = new Set(msg.deletedIds || []);
-    if (worksViewModel.isAuthorOrderActive()) {
-      const patchable = worksViewModel.isAuthorViewPatchable();
-      state.selectedIds.clear();
-      this.#resetAnchor();
-      this.#clearAllCheckboxes();
-      this.#setSelectAllBtn(false);
-      if (patchable) {
-        store.removeWorkRecordSilent(domain, deletedIds, { preserveAuthorOrder: true });
-        gridRegistry.activeWorkRecordGrid().removeItems(deletedIds);
-        worksViewModel.syncCount();
-      }
-      store.refreshGroups();
-      this.syncSelectionUI();
-      if (!patchable) worksViewModel.reloadForPageOrder();
-      this.#showCancelResult(actionLabel, deletedIds, msg);
-      return;
-    }
-    state.selectedIds.clear();
-    this.#resetAnchor();
-    store.removeWorkRecordSilent(domain, deletedIds);
-    gridRegistry.activeWorkRecordGrid().removeItems(deletedIds);
-    store.refreshGroups();
-    worksViewModel.syncCount();
-    this.#showCancelResult(actionLabel, deletedIds, msg);
-  }
-
-  // 结果 toast 三分支：cancelled=尾部未处理保留（processed<total 属正常，不计失败）；
-  // failed=中断（已删部分已按 deletedIds 摘卡，其余保留）；正常=失败条目「失败保留」
-  #showCancelResult(actionLabel, deletedIds, msg) {
-    if (msg.cancelled) {
-      dialog.showToast(`已${actionLabel}并移除 ${deletedIds.size} 个，其余未处理保留`, "info");
-      return;
-    }
-    if (msg.ok === false) {
-      dialog.showToast(
-        `已${actionLabel}并移除 ${deletedIds.size} 个，其余保留（${msg.error || "未知错误"}）`,
-        "error",
-      );
-      return;
-    }
-    const failed = msg.failed || 0;
-    dialog.showToast(
-      failed > 0
-        ? `已${actionLabel} ${deletedIds.size} 个，${failed} 个失败保留`
-        : `已${actionLabel}并移除 ${deletedIds.size} 个作品`,
-      failed > 0 ? "error" : "success",
-    );
-  }
-
   async handleBatchMove() {
     if (this.selectedCount() === 0) return;
-    if (state.domain === config.REVIEW_DOMAIN) {
-      dialog.showToast("回顾域不支持分组", "info");
-      return;
-    }
     const count = this.selectedCount();
     const name = unitName({ labelForWork: true });
     dialog.showGroupSelectDialog(`移动到分组...`, await services.loadGroups(), async (groupId) => {
@@ -575,83 +509,7 @@ class Batch {
     });
   }
 
-  // 批量「入库」快捷键/统一入口：按当前域分发到对应按钮动作——关注域 → 入库候选域，
-  // 点赞/收藏域 → 存入作品域；作品域无入库目标，不响应
-  handleBatchSave() {
-    if (state.domain === "followings") return this.saveSelectedToCandidates();
-    if (config.WORK_RECORD_DOMAINS.includes(state.domain) && state.domain !== "works") {
-      return this.saveSelectedToWorks();
-    }
-  }
-
-  // 跨域保存：点赞/收藏域勾选条目经 SAVE_WORKS 入作品域（mergeWork 去重合并）
-  async saveSelectedToWorks() {
-    if (this.selectedCount() === 0) return;
-    const domain = state.domain;
-    // 剥离源域（点赞/收藏）的 groupId 与 savedAt：groupId 属于源域分组；savedAt 是源域
-    // 首次保存时间，带进作品域会让本次入库按旧时间落位（mergeWork 新记录优先采用来值）。
-    // 剥离后新作品回落到作品域默认分组并排在最新；已在作品域的旧记录保留原分组/时间
-    const targets = state[domain]
-      .filter((w) => state.selectedIds.has(w.awemeId))
-      .map(({ groupId, savedAt, ...rest }) => rest);
-    if (targets.length === 0) return;
-    dom.batchSaveToWorks.disabled = true;
-    try {
-      const res = await services.bgMsg({ type: "SAVE_WORKS", works: targets });
-      if (!res || res.ok !== true) {
-        dialog.showToast("存入作品域失败: " + (res?.error || "未知错误"), "error");
-        return;
-      }
-      state.selectedIds.clear();
-      this.#resetAnchor();
-      gridRegistry.activeWorkRecordGrid().clearSelectionUI();
-      this.syncSelectionUI();
-      dialog.showToast(`已存入作品域（新增 ${res.added ?? 0} · 更新 ${res.updated ?? 0}）`, "success");
-    } finally {
-      this.syncSaveToWorksBtn();
-    }
-  }
-
-  // 「存入作品」按钮显隐与可用态：仅点赞/收藏域且批量模式下显示
-  syncSaveToWorksBtn() {
-    const show =
-      config.WORK_RECORD_DOMAINS.includes(state.domain) && state.domain !== "works" && state.batchMode;
-    dom.batchSaveToWorks.classList.toggle("hidden", !show);
-    if (show) dom.batchSaveToWorks.disabled = state.selectedIds.size === 0;
-  }
-
-  // 关注域批量入库：勾选作者经 SAVE_CANDIDATES 复制入候选域（源关注域保留，剥离来源分组 id）
-  async saveSelectedToCandidates() {
-    if (this.selectedCount() === 0 || state.domain !== "followings") return;
-    const targets = state.followings
-      .filter((f) => state.selectedIds.has(f.uid))
-      .map(({ groupId, ...rest }) => rest);
-    if (targets.length === 0) return;
-    dom.batchSaveToCandidates.disabled = true;
-    try {
-      const res = await services.bgMsg({ type: "SAVE_CANDIDATES", candidates: targets });
-      if (!res || res.ok !== true) {
-        dialog.showToast("入库候选域失败: " + (res?.error || "未知错误"), "error");
-        return;
-      }
-      state.selectedIds.clear();
-      this.#resetAnchor();
-      gridRegistry.forDomain("followings").clearSelectionUI();
-      this.syncSelectionUI();
-      dialog.showToast(`已入库候选（新增 ${res.added ?? 0} · 更新 ${res.updated ?? 0}）`, "success");
-    } finally {
-      this.syncSaveToCandidatesBtn();
-    }
-  }
-
-  // 「入库候选」按钮显隐与可用态：仅关注域且批量模式下显示
-  syncSaveToCandidatesBtn() {
-    const show = state.domain === "followings" && state.batchMode;
-    dom.batchSaveToCandidates.classList.toggle("hidden", !show);
-    if (show) dom.batchSaveToCandidates.disabled = state.selectedIds.size === 0;
-  }
-
-  // 「批量下载」按钮显隐与可用态：作品记录域（作品/点赞/收藏，含回顾域作品批次）批量模式下显示
+  // 「批量下载」按钮显隐与可用态：作品记录域（作品/点赞/收藏）批量模式下显示
   syncDownloadBtn() {
     const show = utils.isWorkRecordDomain() && state.batchMode;
     dom.batchDownload.classList.toggle("hidden", !show);

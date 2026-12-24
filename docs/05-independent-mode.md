@@ -33,10 +33,17 @@
 
 `getMsToken` 的来源顺序：
 
-1. `chrome.storage.local.savedMsToken`，但必须带可信 `savedMsTokenSource`（`cookie` 或 `mssdk`）。
-2. 浏览器 `douyin.com` 的 `msToken` Cookie。
-3. `savedCookie` 字符串里的 `msToken=`。
-4. 通过 mssdk 静态载荷兑换：先清 `bytedance.com` 旧值，POST `https://mssdk.bytedance.com/web/common`，再从 `bytedance.com` Cookie 读回新值。
+1. `chrome.storage.local.savedMsToken`，但必须带可信 `savedMsTokenSource`（`cookie` / `mssdk` / `page`）。
+2. 浏览器 `bytedance.com` 的 `msToken` Cookie（页面 SDK 已签发的现成 token，优先复用）。
+3. 浏览器 `douyin.com` 的 `msToken` Cookie。
+4. `savedCookie` 字符串里的 `msToken=`。
+5. 通过 mssdk 静态载荷兑换：先清 `bytedance.com` 旧值，POST `https://mssdk.bytedance.com/web/common`，再从 `bytedance.com` Cookie 读回新值。
+
+> **权限约束**：msToken 的真实域是 `bytedance.com`，不是 `douyin.com`。Chrome 的 `chrome.cookies` API 会按 **Cookie 自身域** 做主机权限校验，只申请 `*://mssdk.bytedance.com/*` 读不到 `Domain=bytedance.com` 的 Cookie；`manifest.json` 必须包含 `*://*.bytedance.com/*`。只改查询参数（`domain` 换 `url`）无效。
+
+Tab 模式还有一条不依赖 Cookie 权限的来源：`inject.js` 在 `stripSdkKeys` 之前从页面请求 query 旁路捕获 `msToken`，经 `PUSH_MSTOKEN` 落库为 `source: "page"`（`MsTokenPush` → `MsTokenPusher`）。打开抖音页面即可刷新，Cookie 读取被三方 Cookie 策略拦截时也可用。
+
+手动 `REFRESH_MSTOKEN` 会先尝试重新读取/兑换；若失败，保留上次可信 token（`cookie` / `mssdk` / `page`），不会把页面已捕获的值清空。无 token 的负缓存 TTL 为 60 秒，避免一次失败锁死整个 SW 生命周期。
 
 没有可信 token 时**省略 msToken**，不再生成随机值；严格端点（listcollection）不认随机值。
 
@@ -167,14 +174,19 @@ sig = md5(uifid + "_" + tsSec + "_" + SALT + "_" + 待签查询串)
 
 ### 6.2 材料来源
 
-`favorite-guard.capture()` 通过 `tabBridge` 向抖音页面取：
+材料有两条采集路径：
+
+1. **页面就绪主动推送**：打开/刷新抖音标签页后，页面侧（`GuardPush`）等到 `s_sdk_sign_data_key` 与首个 `d0_` dtrait 齐备，就推一次 `PUSH_FAVORITE_GUARD`；background 用与手动刷新相同的归一化/派生/落库路径写入。每次页面加载最多推一次，旧标签页的过期 dtrait（`dtraitAt` 更小）不会覆盖更新的一次捕获。
+2. **手动/惰性拉取**：设置页「刷新全部」走 `REFRESH_FAVORITE_GUARD` → `favorite-guard.capture()` 经 `tabBridge` 取 `CAPTURE_FAVORITE_GUARD`；独立模式点赞请求在材料超过 10 分钟 TTL 时也会自动复采。
+
+两条路径取同一批字段：
 
 - `localStorage.s_sdk_sign_data_key`（ticket、ts_sign、ecdh_key、client_cert、私钥等）
 - `s_sdk_cert_key`
 - 服务端 cert
 - 最近的 `x-tt-session-dtrait` 与 `x-secsdk-csrf-token`
 
-落库字段是安全子集，**不落 `private_key`**。材料 10 分钟自动复采；刷新失败继续用旧材料，完全缺失才报错。
+落库字段是安全子集，**不落 `private_key`**。刷新失败继续用旧材料，完全缺失才报错。
 
 `material-derive.js` 支持从 `private_key` + 服务端 cert 推导 `ecdh_key`，从 `s_sdk_crypt_sdk.ec_publicKey` 推导 `client_cert`；纯算只用于补缺/校验，默认仍走捕获。
 
@@ -213,7 +225,7 @@ sig = md5(uifid + "_" + tsSec + "_" + SALT + "_" + 待签查询串)
 
 ## 8. 独立模式的能力边界
 
-- 不需要抖音标签页，但**首次使用前仍建议打开一次抖音页面**：采集浏览器指纹，并让页面产生点赞材料（如果要点赞）。
+- 不需要抖音标签页，但**首次使用前仍建议打开一次抖音页面**：页面加载会自动采集浏览器指纹，并在材料就绪后推送点赞签名材料（无需手动刷新）。
 - 页面结构变化不影响请求；但端点/签名策略变化需要更新 `crypto.js` / `WEB_SIGN_SALT` / 材料字段。
 - 关注、点赞、收藏、详情、作者作品、点赞/收藏状态、取消点赞/收藏都有独立实现。
 - Tab 模式独有的页面状态诊断（`GET_SECURITY_STATUS`）在独立模式不适用。

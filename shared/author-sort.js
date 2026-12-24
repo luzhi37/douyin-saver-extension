@@ -67,17 +67,9 @@ export function sortSavedAtDesc(items) {
 // 与 mergeSavedAtDesc 的差别：不建跨 base+incoming 的全局 seen，只对 incoming 做页级去重，
 // 落笔前再做一次 out 尾部同 id 邻接检查。assertUnique=true 时做全量唯一性检查，
 // 发现重复返回 null，由调用方回退慢路径。不得用于 done 后的一次性全量排序。
-export function mergeSavedAtDescFast(
-  base,
-  incoming,
-  { assertUnique = false, presorted = false } = {},
-) {
+export function mergeSavedAtDescFast(base, incoming, { assertUnique = false } = {}) {
   const left = Array.isArray(base) ? base : [];
-  const right = presorted
-    ? Array.isArray(incoming)
-      ? incoming
-      : []
-    : sortSavedAtDesc(incoming);
+  const right = sortSavedAtDesc(incoming);
 
   // 页级去重：只处理 incoming（≤1000），不碰 base
   const pageSeen = new Set();

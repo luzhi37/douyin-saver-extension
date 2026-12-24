@@ -2,7 +2,7 @@
 
 ## 1. 运行形态
 
-Chrome Manifest V3 扩展，最低 Chrome 108，**没有构建步骤**：仓库根目录就是可加载的扩展目录，所有源码以原生 ES Module 直接运行。
+Chrome Manifest V3 扩展，最低 Chrome 109（自动备份落盘依赖 `offscreen` API），**没有构建步骤**：仓库根目录就是可加载的扩展目录，所有源码以原生 ES Module 直接运行。
 
 | 组成 | 位置 | 说明 |
 |---|---|---|
@@ -10,9 +10,10 @@ Chrome Manifest V3 扩展，最低 Chrome 108，**没有构建步骤**：仓库�
 | 内容脚本 | `content/content.js` | 隔离世界，`document_start` 注入，生命周期跟随抖音页面 |
 | 页面注入脚本 | `content/inject.js` | 主世界，通过 `<script>` 标签注入，能改页面 `fetch`/`XHR` |
 | 管理页 | `options/options.html` | 扩展主界面，独立标签页 |
-| 共享模块 | `shared/*.js` | 纯常量与纯函数，background/options 共用，不依赖 `chrome.*` 或 DOM |
+| 离屏文档 | `background/offscreen/backup-writer.html` | 只为自动备份落盘而存在：Service Worker 没有 `URL.createObjectURL`，且它调用下载 API 时文件名会被忽略，所以由离屏文档把导出文本（自动备份先用 `CompressionStream("gzip")` 压成 `.json.gz`）拼成 Blob 并用页面级下载写出；设置页选了自定义输出目录时，离屏文档改为经 File System Access API 直接写该目录并清理旧备份（见 08 分册 §10）。每个备份文件用一份，写完即关 |
+| 共享模块 | `shared/*.js` | 跨层共用：纯常量与纯函数为主；`shared/output-dir.js` 是 Output Directory Handle 的 IndexedDB 存取与 File System Access 薄封装（不依赖 `chrome.*` 或 DOM 事件，options / 离屏文档共用） |
 
-清单权限：`storage`、`declarativeNetRequest`、`tabs`、`unlimitedStorage`、`cookies`、`system.display`。宿主权限覆盖 `*.douyin.com`、`*.douyinvod.com`、`*.douyinpic.com`、`mssdk.bytedance.com`、`mcs.zijieapi.com`。
+清单权限：`storage`、`declarativeNetRequest`、`tabs`、`unlimitedStorage`、`downloads`、`offscreen`、`cookies`、`system.display`。宿主权限覆盖 `*.douyin.com`、`*.douyinvod.com`、`*.douyinpic.com`、`mssdk.bytedance.com`、`bytedance.com`、`*.bytedance.com`、`mcs.zijieapi.com`（`bytedance.com` 用于读取 mssdk 签发的 `msToken` Cookie）。
 
 ## 2. 四层结构
 
@@ -33,8 +34,8 @@ content.js（隔离世界）
 background/（Service Worker）
     ├─ main.js        App 组合根 + route()：全部消息的唯一入口
     ├─ identity/      独立模式请求、凭据、加密签名、Tab 桥、点赞签名材料
-    ├─ data/          IndexedDB、六域读写、分组、作者视图、导入导出
-    └─ tasks/         任务注册表、扫描/校准/取消/同步/导入循环
+    ├─ data/          IndexedDB、五域读写、分组、作者视图、导入导出
+    └─ tasks/         任务注册表、扫描/校准/取消/入库循环
         ↕ chrome.runtime.sendMessage / Port
 options/（管理页）
     ├─ core.js        全局 config / dom / state / store / utils / services / appearance
@@ -68,16 +69,14 @@ options/（管理页）
 | `identity/tab-bridge.js` | background → content 的请求/响应桥；超时、同标签页取消、错误归一 |
 | `data/storage.js` | IndexedDB 封装。所有数据写入的唯一入口，同事务维护分组计数与作者计数 |
 | `data/domain-store.js` | 记录级合并：`mergeWork`、作者合并、时间戳、丢失检测、批量写入 |
-| `data/domain-handlers.js` | 六域读写：分页、删除、移动、随机抽样、作者计数补丁 |
+| `data/domain-handlers.js` | 五域读写：分页、删除、移动、分流移动、作者计数补丁 |
 | `data/author-views.js` | 作者数排序视图（持久计数 + 惰性簇 + 游标） |
 | `data/groups.js` | 分组增删改序，显示序统一经 `normalizeGroups` |
-| `data/review-handlers.js` | 回顾批次引用：保存、回源 hydration、删除、移动 |
-| `data/review-seen.js` | 回顾去重窗口（`chrome.storage.local`，按作品/作者两个主键空间） |
 | `data/data-tools.js` | 整域导入、导出会话、重置 |
 | `tasks/task-registry.js` | 全局单任务 + FIFO 队列、状态机、暂停/取消、Port 生命周期 |
 | `tasks/request-gate.js` | 全局请求车道：串行、优先级、请求间隔、停止原因 |
-| `tasks/scan-tasks.js` | Tab 模式扫描/校准/取消/同步/入库循环 |
-| `tasks/independent-tasks.js` | 独立模式扫描/取消/点赞/收藏/作品页 |
+| `tasks/scan-tasks.js` | Tab 模式扫描/校准/取消/入库循环 |
+| `tasks/independent-tasks.js` | 独立模式扫描/校准/取消/点赞/收藏/作品页 |
 | `tasks/author-works-import.js` | 作者主页作品批量入库的请求与分页 |
 
 ### options
@@ -99,9 +98,9 @@ options/（管理页）
 | `components/sidebar.js` | 右侧作者作品栏：虚拟列表、作者头、跨域统计 |
 | `components/detail.js` | 作品详情层：媒体、图集、导航、反应同步 |
 | `components/task-dock.js` | 右下角任务坞：进度、暂停/继续/取消、终态收口 |
-| `components/settings.js` | 设置弹窗：外观、网络、独立模式、数据管理、任务调度、网格、侧栏、媒体、诊断 |
+| `components/settings.js` | 设置弹窗：外观、网络、独立模式、数据管理、任务调度、性能、诊断 |
 | `components/dialog.js` / `status.js` / `select-menu.js` | 弹窗栈、Toast、统一下拉 |
-| `sync/*.js` | 发起扫描/同步、作者域导入、任务进度消费 |
+| `sync/*.js` | 发起扫描/校准、作者域导入、任务进度消费 |
 
 ## 4. 双模式
 
@@ -120,7 +119,7 @@ options/（管理页）
 
 - 分组、存储、导入导出、重置：永远在 background 直接完成。
 - 单条点赞/收藏状态：先看模式，再分别走 `independentTasks.setFavorite` 或 `tabBridge`。
-- 作品详情校准（`SYNC_WORKS`）与作者校准：双模都有实现。
+- 作品详情校准（`SYNC_WORKS`，作品/点赞/收藏三域）与作者校准：双模都有实现。
 - `GET_SECURITY_STATUS` 只反映 Tab 模式页面注入状态；独立模式不需要它。
 
 ## 5. 启动生命周期
@@ -129,7 +128,7 @@ options/（管理页）
 
 1. 模块求值：`background/core.js` 先读出 `CONFIG`，`runtimeConfig` 从 `chrome.storage.local.runtimeConfig` 叠加。
 2. `new App()` 构建路由表（路由是普通对象，构建时不发请求）。
-3. `app.init()` 注册：`onInstalled`（写 DNR、读模式、读配置、给六域补默认分组）、`onStartup`（重装 DNR）、`onConnect`（任务控制 Port）、图标点击（打开管理页）。
+3. `app.init()` 注册：`onInstalled`（写 DNR、读模式、读配置、给五域补默认分组）、`onStartup`（重装 DNR）、`onConnect`（任务控制 Port）、图标点击（打开管理页）。
 4. `chrome.runtime.onMessage` 统一交给 `app.route`；未知消息返回 `Unknown message type`。
 5. SW 随时可能被回收。所有长任务通过 Port 与发起页绑定：Port 断开即取消任务；等待/退避期间用 `chrome.storage.local.get("keepalive")` 保活。
 
@@ -140,7 +139,7 @@ options/（管理页）
 1. `theme.init()` 先应用主题，避免首屏闪白。
 2. `runtimeConfig.load()` 读回持久化配置。
 3. `appearance.apply()` 把卡片尺寸、间隙、预载偏好写入 `config` 与 CSS 变量，必须早于侧栏与首屏渲染。
-4. `sidebar.initSidebar()`、`detail.initDetailEvents()`、`randomReview.initTopBarControls()`、`toolMenu.init()`。
+4. `sidebar.initSidebar()`、`detail.initDetailEvents()`、`toolMenu.init()`。
 5. 绑定全局事件：`visibilitychange` 停播、滚动 boost、resize 重排、网格高度观察。
 6. 注册 `store.on`：域切换、分组切换、分页回填、批量模式、任务坞收尾、详情 K/N 重锚定。
 7. 并行发起首屏：`loadDomainDataSafe()`、`renderGroupTabs()`、首屏后的作者主键集。
@@ -178,24 +177,24 @@ options/（管理页）
 
 | 层 | 位置 | 用途 |
 |---|---|---|
-| 共享常量 | `shared/domains.js`、`shared/limits.js`、`shared/runtime-defaults.js` | 六域事实表、跨层数值上限、运行时可调项的默认值与校验 |
+| 共享常量 | `shared/domains.js`、`shared/limits.js`、`shared/runtime-defaults.js` | 五域事实表、跨层数值上限、运行时可调项的默认值与校验 |
 | background `CONFIG` | `background/core.js` | DNR、端点、超时、延迟、批次、分页、签名盐等 |
 | 运行时配置 | `chrome.storage.local.runtimeConfig` | 设置页写入；background `runtimeConfig` 与 options `config` 各自读取 |
+| 输出目录句柄 | IndexedDB `douyin-saver-files` 库 `handles` 表的 `outputDir` 键 | 设置页经文件夹选择器取得；`FileSystemDirectoryHandle` 不能存进 `chrome.storage`，离屏文档与设置页同源共读（08 分册 §10） |
 | 本地外观 | `localStorage` | `douyin_appearance`（卡片尺寸/间隙/预载）、`douyin_ui_theme`、`douyin_sidebar_width` |
 
 `shared/runtime-defaults.js` 是运行时配置的**单一事实源**：键名、默认值、校验、类型都在这里。background 与 options 都从它派生，不要在两边各写一份默认值。
 
-`RELOAD_CONFIG` 让 background 重新读取 `runtimeConfig`；options 在设置保存后发送。部分设置（网格挂载上限、探针配额）需要管理页热更新，由 `appShell.applyProbeLimits()` / `refreshProbeLimits()` 完成。
+`RELOAD_CONFIG` 让 background 重新读取 `runtimeConfig`；options 在设置保存后发送。部分设置（如网格挂载上限）需要管理页热更新，由 `appShell.applyGridPerformance()` 完成；探针配额是固定内部值，在队列构造时读取，不再运行时热更新。
 
 ## 8. 术语
 
-- **域（domain）**：一类数据的集合。六域：works、favorites、collections、followings、candidates、review。
+- **域（domain）**：一类数据的集合。五域：works、favorites、collections、followings、candidates。
 - **作品型域**：works / favorites / collections，记录结构相同，共用 `mergeWork` 与作者数索引。
 - **作者域**：followings（账号原生关注镜像）/ candidates（扩展自建作者池），记录是作者档案。
-- **扫描**：从抖音列表接口拉取条目并落库（关注、点赞、收藏）。
-- **同步/校准**：对已存记录重新取详情或作者统计。`SYNC_WORKS` 是重取作品详情，不是列表扫描。
+- **扫描**：从抖音列表接口拉取条目并落库（关注、点赞、收藏）。旧称「同步」，2026-12-12 界面统一改为「扫描」。
+- **校准**：对已存记录重新取详情或作者统计。`SYNC_WORKS` 是重取作品详情（作品/点赞/收藏三域共用），不是列表扫描。
 - **入库**：把单条作品写入 works 域；跨域入库会剥离源域的 `groupId` 与 `savedAt`。
-- **回顾**：从来源域随机抽一批记录，保存为 `review` 域的批次引用；展示时回源 hydration。
 - **任务**：通过 `TaskRegistry` 登记的 API 长任务，统一出现在任务坞，可暂停/取消。
 
 ## 9. 扩展路径

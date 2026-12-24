@@ -1,6 +1,7 @@
 // background/tasks/independent-tasks.js — 独立模式长任务（fetchFollowing / fetchCollection / syncWorks / fetchWorksPage / importUserWorks / cancel）
 
 import { CONFIG, formatters, utils, runtimeConfig } from "../core.js";
+import { workCalibrateKind } from "../../shared/domains.js";
 import { credentials } from "../identity/credentials.js";
 import { independentClient } from "../identity/independent-client.js";
 import { favoriteGuard } from "../identity/favorite-guard.js";
@@ -221,9 +222,13 @@ class IndependentTasks {
     );
   }
 
-  async syncWorks(awemeIds, sendResponse, taskId = null) {
+  // 作品型三域详情校准（独立）：domain 决定落库表与任务 kind；端点/Cookie 预检三域相同
+  async syncWorks(domain, awemeIds, sendResponse, taskId = null) {
+    const persist = domain || CONFIG.STORAGE_KEYS.WORKS;
+    const delayKind = workCalibrateKind(persist);
     return runSyncWorks({
       mode: "independent",
+      domain: persist,
       awemeIds,
       sendResponse,
       taskId,
@@ -243,14 +248,14 @@ class IndependentTasks {
         for (let attempt = 0; attempt < CONFIG.SYNC.RETRY_MAX; attempt++) {
           const data = await independentClient.request(CONFIG.API.DETAIL, params, {
             gatePriority: 1,
-            gateInterval: runtimeConfig.randomDelay("syncWorks"),
+            gateInterval: runtimeConfig.randomDelay(delayKind),
             stopReason,
             signal,
           });
           w = data.aweme_detail ? formatters.formatWork(data.aweme_detail) : null;
           if (w) break;
           if (attempt === 0) {
-            const stopped = await utils.sleepWithKeepalive(runtimeConfig.randomDelay("syncWorks"), {
+            const stopped = await utils.sleepWithKeepalive(runtimeConfig.randomDelay(delayKind), {
               shouldStop: stopReason,
             });
             if (stopped) throw new Error(stopped);
@@ -523,10 +528,13 @@ async function runIndependentScan({ taskId, kind, delayKind, domain, shape, tota
     onRateLimited: () => report(total, hasMore, { rateLimited: true }),
   });
   try {
-    // 键集快照在 try 内取（IDB 异常走 catch 收尾，防 RUNNING 泄漏卡死 isBusy 门禁）
-    await writer.snapshot();
-    await credentials.ensureABogus();
-    if (preflight) await preflight();
+    // 键集快照在 try 内取（IDB 异常走 catch 收尾，防 RUNNING 泄漏卡死 isBusy 门禁）；
+    // 排队期已被取消的任务跳过全表快照、签名准备与预检请求，直接走取消收尾
+    if (!isCancelled()) {
+      await writer.snapshot();
+      await credentials.ensureABogus();
+      if (preflight) await preflight();
+    }
     while (hasMore && !isCancelled()) {
       // 队列接入点 2：暂停请求在此让出（挂起前冲刷当前块）
       await taskRegistry.checkpoint(requestId, { onSuspend: () => writer.flush() });

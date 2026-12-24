@@ -3,7 +3,7 @@
 // ---------- config ----------
 // 同时只有一个请求占用车道；下一个请求的开始时刻 ≥ 上一个开始时刻 + 该请求携带的间隔。
 // 间隔按「每条请求」取，任务各自的 syncWorks 延迟由此进入；交互式单条传 0，但同样排队。
-const DEFAULT_PRIORITY = 2; // 1=后台任务，2=交互式单条
+const DEFAULT_PRIORITY = 2; // 数值越大越优先（b.priority - a.priority 降序）：1=后台批量任务，2=交互式单条（默认）
 
 // 外部中断信号的原因（TaskRegistry 以 Error("CANCELLED"/"PAUSED") abort）
 export function signalReason(signal) {
@@ -18,6 +18,7 @@ class RequestGate {
   #queue = [];
   #active = null;
   #timer = null;
+  #timerDue = 0;   // 当前 #timer 预定的触发的 epoch ms（用于判断新队首是否要求提前放行）
   #lastStart = 0;
   #seq = 0;
 
@@ -30,6 +31,8 @@ class RequestGate {
         priority,
         interval: Math.max(0, Number(interval) || 0),
         stopReason,
+        signal: signal || null,
+        onAbort: null,
         resolve,
         seq: ++this.#seq,
       };
@@ -38,54 +41,72 @@ class RequestGate {
           resolve({ error: signalReason(signal) });
           return;
         }
-        signal.addEventListener(
-          "abort",
-          () => this.#drop(ticket, signalReason(signal) || (ticket.stopReason ? ticket.stopReason() : "")),
-          { once: true },
-        );
+        ticket.onAbort = () =>
+          this.#drop(ticket, signalReason(signal) || (ticket.stopReason ? ticket.stopReason() : ""));
+        signal.addEventListener("abort", ticket.onAbort, { once: true });
       }
       this.#queue.push(ticket);
-      // 高优先级插队；同优先级保持先来先服务
+      // 高优先级插队（数值大者优先）；同优先级保持先来先服务
       this.#queue.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
       this.#pump();
     });
   }
 
-  // 排队中被中断：摘除票据并唤醒调用方。摘的是队首且间隔计时器在跑时重排计时
-  //（新队首的 interval 未必与旧队首一致，不能让旧计时器提前放行）
+  // 票据离开队列（发车、取消或跳过时）统一摘除 signal 监听，避免长任务 signal 累积闭包
+  #detachSignal(ticket) {
+    if (ticket.signal && ticket.onAbort) {
+      ticket.signal.removeEventListener("abort", ticket.onAbort);
+      ticket.onAbort = null;
+    }
+  }
+
+  // 排队中被中断：摘除票据并唤醒调用方，随后由幂等 #pump 按新队首的间隔需求重排计时器
   #drop(ticket, reason) {
     const idx = this.#queue.indexOf(ticket);
     if (idx < 0) return;
     this.#queue.splice(idx, 1);
-    if (idx === 0 && this.#timer) {
-      clearTimeout(this.#timer);
-      this.#timer = null;
-    }
+    this.#detachSignal(ticket);
     ticket.resolve({ error: reason || "CANCELLED" });
     this.#pump();
   }
 
+  // 幂等调度：无 active 且队列非空时，确保 #timer 在「当前队首最早可放行时刻」触发；
+  // 新入队的高优先级/短间隔票据若要求更早放行，取消旧 timer 重排；若旧 timer 已够早则保持不动。
   #pump() {
-    if (this.#active || this.#queue.length === 0 || this.#timer) return;
+    if (this.#active || this.#queue.length === 0) return;
     const next = this.#queue[0];
-    const wait = Math.max(0, this.#lastStart + next.interval - Date.now());
+    const now = Date.now();
+    const due = Math.max(now, this.#lastStart + next.interval);
+    if (this.#timer) {
+      if (this.#timerDue <= due) return;
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    this.#timerDue = due;
     this.#timer = setTimeout(() => {
       this.#timer = null;
+      this.#timerDue = 0;
       const ticket = this.#queue[0];
       if (!ticket) return;
+      // 到期复核：当前队首若要求更长的间隔（例如中间发生过票据替换），重新排到正确时刻
+      const remain = this.#lastStart + ticket.interval - Date.now();
+      if (remain > 0) {
+        this.#pump();
+        return;
+      }
       // 取消/暂停的票据不占车道：回传停止原因让调用方直接放弃本次请求并推进队列
       const reason = ticket.stopReason ? ticket.stopReason() : "";
+      this.#queue.shift();
+      this.#detachSignal(ticket);
       if (reason) {
-        this.#queue.shift();
         ticket.resolve({ error: reason });
         this.#pump();
         return;
       }
-      this.#queue.shift();
       this.#active = ticket;
       this.#lastStart = Date.now();
       ticket.resolve(() => this.#release(ticket));
-    }, wait);
+    }, Math.max(0, due - now));
   }
 
   #release(ticket) {

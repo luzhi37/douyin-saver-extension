@@ -111,6 +111,9 @@ class Detail {
     this.#index = idx;
     this.#currentId = work ? String(work.awemeId) : null;
     this.#currentWork = work;
+    // 侧栏外部导航会话：侧栏选中蓝框跟随当前作品（点击、↑/↓、滚轮、K/N 跳转同一收口）；
+    // 关闭详情保留最后高亮作浏览位置标记，网格会话不改动侧栏自己的选中态
+    if (this.#externalList) sidebar.setActiveWork(work ? work.awemeId : null);
     return work;
   }
 
@@ -425,32 +428,23 @@ class Detail {
   }
 
   // 右缘三态按钮（点赞/收藏/入库）：三域存在性判定 + 两态渲染。
-  // 判定走 GET_WORKS_BY_IDS（三域并行主键直读，不物化记录）；点击语义与侧栏
-  // #setReaction / #toggleSaveWork 同链路：点赞/收藏远端成功后才落库/删本地；入库为
-  // 作品域成员资格的两态切换（未入库 SAVE_WORKS、已入库 DELETE_WORKS，见 #saveCurrentWork）
+  // 判定走 GET_WORK_PRESENCE（单消息 + 后台单只读事务跨三域主键直取，不物化记录）；
+  // 点击语义与侧栏 #setReaction / #toggleSaveWork 同链路：点赞/收藏远端成功后才落库/删本地；
+  // 入库为作品域成员资格的两态切换（未入库 SAVE_WORKS、已入库 DELETE_WORKS，见 #saveCurrentWork）
   async #loadReactionPresence(work) {
     const awemeId = String(work.awemeId);
     const token = ++this.#reactionToken;
     this.#reaction = { awemeId, works: false, favorites: false, collections: false };
     this.#reactionLoading = true;
     this.#syncReactionButtons();
-    const present = async (domain) => {
-      const res = await services.bgMsg({
-        type: "GET_WORKS_BY_IDS",
-        domain,
-        ids: [awemeId],
-      }).catch(() => null);
-      // ids 为主；items 兼容旧版 background（只含 awemeId 的轻量包装）
-      const list = Array.isArray(res?.ids) ? res.ids : Array.isArray(res?.items) ? res.items.map((w) => w?.awemeId) : [];
-      return list.filter((v) => v != null).map(String).includes(awemeId);
-    };
-    const [works, favorites, collections] = await Promise.all([
-      present("works"),
-      present("favorites"),
-      present("collections"),
-    ]);
+    const presence = await services.fetchWorkPresence([awemeId]);
     if (token !== this.#reactionToken) return;
-    this.#reaction = { awemeId, works, favorites, collections };
+    this.#reaction = {
+      awemeId,
+      works: presence.works.has(awemeId),
+      favorites: presence.favorites.has(awemeId),
+      collections: presence.collections.has(awemeId),
+    };
     this.#reactionLoading = false;
     this.#syncReactionButtons();
   }
@@ -606,7 +600,7 @@ class Detail {
   }
 
   // 从作品域移出（入库切换的反向分支）：恒删作品域记录；当前域即作品域时同步摘卡，
-  // 其他域（点赞/收藏/回顾）不触碰当前视图。失败抛错由调用方 toast，按钮保持原态
+  // 其他域（点赞/收藏）不触碰当前视图。失败抛错由调用方 toast，按钮保持原态
   async #removeWorkFromWorks(awemeId) {
     const res = await services.deleteWorkRecord("works", [awemeId]);
     if (!res || res.ok !== true) throw new Error(res?.error || "未知错误");
@@ -648,8 +642,6 @@ class Detail {
   }
 
   async openDetail(awemeId) {
-    // 详情打开优先于尾载深休息：提前结束当前 idle 等待，详情首帧不被分页拖住。
-    services.boostEagerLoad();
     // 网格入口是独立的导航会话：必须结束此前的侧栏外部源，否则 #navList 仍返回旧侧栏
     // 快照，K/N 与网格数据写入完全脱节（openDetailExternal 才会重新设置外部源）。
     // 先在网格列表确认命中再清，避免打开失败时把正在进行的侧栏会话误降级
@@ -675,7 +667,6 @@ class Detail {
   // seedBgUrl：侧栏卡片已提交（已绘制）的封面 URL——详情首帧直接种给 --bg-url，
   // 命中同一图片缓存，避免等背景探针 onload 期间露出深色底
   openDetailExternal(work, list, seedBgUrl = "") {
-    services.boostEagerLoad();
     const idx = list.findIndex((w) => String(w.awemeId) === String(work.awemeId));
     if (idx === -1) return;
     this.#externalList = list;
@@ -957,7 +948,7 @@ class Detail {
 
     // 侧边作品栏 ♥/★/存入动作成功后回流：同一作品的三钮原地翻转（与侧栏卡片同一套
     // 「远端成功才改本地」语义，见 work-reaction-sync.js）。判定在途时忽略——本次
-    // GET_WORKS_BY_IDS 结果才是权威态
+    // GET_WORK_PRESENCE 结果才是权威态
     workReactionSync.subscribe((awemeId, domain, active) => {
       if (this.#reaction.awemeId !== awemeId || this.#reactionLoading) return;
       this.#reaction[domain] = active;
@@ -1227,7 +1218,11 @@ class Detail {
   #openSidebarFromDetail(work) {
     if (!work.authorHomeUrl) return;
     sidebar.openSidebar(
-      { uid: work.uid, nickname: work.nickname, profileUrl: work.authorHomeUrl },
+      {
+        uid: work.uid,
+        nickname: work.nickname,
+        profileUrl: work.authorHomeUrl,
+      },
       null,
     );
   }
@@ -1256,9 +1251,9 @@ class Detail {
     dom.detailOverlay.style.removeProperty("--bg-url");
     dom.detailOverlay.classList.add("hidden");
     document.body.style.overflow = "";
-    // 详情层入流态结束：顶栏/导航轨随类复位（网格重新可见，侧栏本身保持打开）
+    // 详情层入流态结束：顶栏/分组条随类复位（网格重新可见，侧栏本身保持打开）
     document.body.classList.remove("detail-open");
-    // 按当前来源域的活动网格恢复（回顾模式下是随机网格；普通模式是当前域网格）。
+    // 按当前域的活动网格恢复。
     // 作者域网格没有 restoreGridScroll，必须按能力调用，避免作者域关闭详情时报错。
     // 只有网格导航源会话才恢复：外部导航源会话（侧栏打开/接管）restoreId 恒为 null，
     // 跳过恢复——网格是用户没参与过的视图，不得被详情关闭改写滚动位置

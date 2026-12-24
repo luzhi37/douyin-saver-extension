@@ -68,12 +68,14 @@ JSON 解析 / status_code 检查 / 403 自愈重试
 
 `getMsToken()` 的顺序：
 
-1. `chrome.cookies` 里 `douyin.com` 的 `msToken`；
-2. `savedCookie` 快照里的 `msToken`；
-3. `mintMsToken()` 走 `mssdk.bytedance.com` 静态载荷兑换，签发到 `bytedance.com` 域，再从 Cookie jar 读回；
-4. 都没有 → 返回空串，`request()` 删除 `msToken` 参数。
+1. `savedMsToken`（可信 source：`cookie` / `mssdk` / `page`）；
+2. `chrome.cookies` 里 `bytedance.com` 的 `msToken`（页面 SDK 已签发的现成值，需 manifest 含 `*://*.bytedance.com/*`）；
+3. `chrome.cookies` 里 `douyin.com` 的 `msToken`；
+4. `savedCookie` 快照里的 `msToken`；
+5. `mintMsToken()` 走 `mssdk.bytedance.com` 静态载荷兑换，签发到 `bytedance.com` 域，再从 Cookie jar 读回；
+6. 都没有 → 返回空串，`request()` 删除 `msToken` 参数；Tab 模式还会从页面请求 query 旁路捕获 `msToken`（`PUSH_MSTOKEN`，`source: "page"`）。
 
-源码注释明确写了：随机兜底 token 服务端不认，严格端点会 403，所以当前不回退随机值。
+源码注释明确写了：随机兜底 token 服务端不认，严格端点会 403，所以当前不回退随机值。Chrome 的 Cookie API 按 Cookie 自身域校验主机权限，只申请 `mssdk.bytedance.com` 读不到 `Domain=bytedance.com` 的 Cookie。
 
 ### 3.3 `a_bogus`：签完整查询串
 

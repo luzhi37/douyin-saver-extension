@@ -3,27 +3,8 @@
 import { CONFIG, DOMAIN_CONFIG, utils } from "../core.js";
 import { storage } from "./storage.js";
 import { domainStore } from "./domain-store.js";
-import { reviewSeen } from "./review-seen.js";
 import { authorViews } from "./author-views.js";
 import { compareSavedAtDesc } from "../../shared/author-sort.js";
-import { REVIEW_DEFAULT_COUNT, REVIEW_MAX_COUNT, REVIEW_MAX_EXCLUDE } from "../../shared/limits.js";
-
-// 随机回顾抽样上限：单次响应保持可控（作品记录可能包含多图 URL）；本轮数量由用户
-// 自定义，业务层钳制到 1–500。excludeIds 只保留最近 N 个，避免消息无界增长
-const RANDOM_MAX_COUNT = REVIEW_MAX_COUNT;
-const RANDOM_MAX_EXCLUDE = REVIEW_MAX_EXCLUDE;
-
-// 部分 Fisher-Yates：只洗前 count 个，无偏且不复制整池
-function pickRandomKeys(keys, count) {
-  const n = Math.min(count, keys.length);
-  for (let i = 0; i < n; i++) {
-    const j = i + Math.floor(Math.random() * (keys.length - i));
-    const tmp = keys[i];
-    keys[i] = keys[j];
-    keys[j] = tmp;
-  }
-  return keys.slice(0, n);
-}
 
 // ---------- DomainHandlers ----------
 // 域数据操作的对外入口；save 按域分流（作品型三域 → mergeAndSave，作者域 → #saveAuthorRecords）
@@ -151,8 +132,10 @@ class DomainHandlers {
     sendResponse({ ok: true });
   }
 
-  // 校准分流移动（works）：一次事务把「通过」「失效」两组 id 分别写到两个目标分组，
-  // 避免两次 MOVE_WORKS 之间出现「通过已移、失效未移」的半截状态。分组计数由
+  // 校准分流移动（作品型三域 + 作者域（关注/候选）；入口 MOVE_WORKS_SPLIT /
+  // MOVE_FOLLOWINGS_SPLIT / MOVE_CANDIDATES_SPLIT）：
+  // 一次事务把「通过」「失效」两组 id 分别写到两个目标分组，
+  // 避免两次 MOVE 之间出现「通过已移、失效未移」的半截状态。分组计数由
   // patchBatch 同事务维护；只改 groupId，保留其他字段（与 move 同口径）。
   // 两组 id 理论上互斥；若调用方传重，成功桶优先，避免同一记录被两次定向。
   // sourceGroupId 为可选守卫：任务运行期间用户已手动把记录移到别的组（或已移到目标组）时
@@ -240,19 +223,32 @@ class DomainHandlers {
     sendResponse({ ok: true, ...counts });
   }
 
-  // 侧栏作品列表自然到终点对账上调总数的回写（关注/候选两域专用，见 docs/07-options-ui.md 侧栏）：
-  // update-only 字段补丁、只上调不下调——old 已有更大值（并发校准/对账）时保留旧值；
-  // groupId/savedAt/档案字段均不参与合并。不广播 STORE_CHANGED：发起方 options 已同步
-  // 本地 state 条目并重填可见卡，计数补丁无需整域重载
-  async patchAuthorCount(uid, awemeCount, sendResponse) {
+  // 侧栏作者头学到的作者统计回写（关注/候选两域，跨域补写见 docs/07-options-ui.md「侧栏」）：
+  // update-only 字段补丁，作者不在本域即跳过——作品型三域打开的作者未必在关注/候选域，
+  // 回写不得凭空造出作者记录。计数与最近更新日期都只前进不后退：profile/other 是滞后快照，
+  // 侧栏列表终点对账可能已写入更大值，并发校准回包也不得把它降级；需要下修走校准任务。
+  // groupId/savedAt/档案字段均不参与合并。落库后由 broadcastAuthorPatch 发点载荷广播
+  async patchAuthorStats(uid, { awemeCount = 0, lastUpdateAt = 0 } = {}) {
     if (!CONFIG.AUTHOR_RECORD_DOMAINS.includes(this.#domain)) throw new Error("BAD_DOMAIN");
     const id = String(uid || "");
-    const count = Math.floor(Number(awemeCount) || 0);
-    if (!id || count <= 0) throw new Error("BAD_PARAMS");
-    const result = await domainStore.patchAuthors(this.#domain, [{ uid: id }], (_item, old) => ({
-      awemeCount: count > (old.awemeCount || 0) ? count : old.awemeCount || 0,
-    }));
-    sendResponse({ ok: true, patched: result.patched });
+    const count = Math.max(0, Math.floor(Number(awemeCount) || 0));
+    const at = Math.max(0, Math.floor(Number(lastUpdateAt) || 0));
+    if (!id || (count <= 0 && at <= 0)) throw new Error("BAD_PARAMS");
+    return domainStore.patchAuthors(this.#domain, [{ uid: id }], (_item, old) => {
+      const fields = {};
+      if (count > (Number(old.awemeCount) || 0)) fields.awemeCount = count;
+      if (at > (Number(old.lastUpdateAt) || 0)) fields.lastUpdateAt = at;
+      return fields;
+    });
+  }
+
+  // 跨域统计补丁落库后的局部广播（PATCH_AUTHOR_STATS 专用）：回读实际写入的记录，按点载荷
+  // （≤ UPSERTS_MAX）交给 StoreSync——发起方可能在回包期间已切到作者域，或另一 options 页
+  // 正看着作者域，靠广播原地更新卡片；无写入不发
+  async broadcastAuthorPatch(result) {
+    if (!result?.patched || !result.ids?.length) return;
+    const records = (await storage.getBatch(this.#cfg.storeName, result.ids)).filter(Boolean);
+    if (records.length) this.#broadcastStoreChanged(records, []);
   }
 
   // 落库成功后广播存储变更（发送方可能是抖音标签页等外部上下文，options 页不在
@@ -323,45 +319,32 @@ class DomainHandlers {
     return { ids, total: await storage.countByIndex(this.#cfg.storeName, "groupId", gid) };
   }
 
-  // 随机回顾抽样：只取主键 + 最多 count 条完整记录，不物化整域。
-  // 去重（方案 A）：排除集 = 消息里的 excludeIds（屏幕上的当前批次）∪ reviewSeen 窗口里的
-  // 已看过主键；窗口按主键空间共享（作品三域 awemeId / 作者两域 uid），由 saveBatch 追加。
-  // 整池看完时清空该空间窗口重新开始（reset=true 供 options 提示），且仍优先避开当前批次；
-  // 池子不比当前批次大时只能整批重抽（数学上无法避免与本批重复）。
-  // 返回 poolSize/eligible/remaining 供 options 判断是否已无更多可回顾数据
-  async pickRandom({ groupId, count, excludeIds }, sendResponse) {
-    const limit = Math.max(1, Math.min(RANDOM_MAX_COUNT, Math.floor(Number(count) || REVIEW_DEFAULT_COUNT)));
-    const batchExclude = new Set(
-      (Array.isArray(excludeIds) ? excludeIds : [])
-        .slice(-RANDOM_MAX_EXCLUDE)
-        .map((id) => String(domainStore.toStorageId(this.#domain, id))),
+  // 侧栏作者头「入库分布」：作品型域内该作者在各分组的记录数（GET_AUTHOR_WORK_GROUPS）。
+  // 只读 groupId_uid_sort 索引逐组 count(range)，不物化记录；组名取本域分组表并按
+  // normalizeGroups 还原显示序。只回有记录的组（按条数降序、同数按名称升序）与总计，
+  // 前端直接拼第二段文案——分组计数表是懒 seed 派生数据，这里不依赖它，口径恒精确
+  async getAuthorWorkGroupCounts(uid, sendResponse) {
+    if (CONFIG.AUTHOR_RECORD_DOMAINS.includes(this.#domain)) throw new Error("BAD_DOMAIN");
+    const id = String(uid || "");
+    if (!id) throw new Error("BAD_PARAMS");
+    const raw = await storage.getGroups(this.#cfg.groupsName);
+    const groups = utils.normalizeGroups(
+      raw.length ? raw : this.#cfg.defaultGroups.map((g) => ({ ...g })),
     );
-    const space = this.#cfg.idField === "uid" ? "authors" : "works";
-    const exclude = new Set(batchExclude);
-    for (const id of await reviewSeen.list(space)) exclude.add(String(id));
-    const byGroup = Boolean(groupId && groupId !== "all");
-    const keys = byGroup
-      ? await storage.getAllKeysByIndex(this.#cfg.storeName, "groupId", IDBKeyRange.only(groupId))
-      : await storage.getAllKeys(this.#cfg.storeName);
-    let eligibleKeys = keys.filter((key) => !exclude.has(String(key)));
-    let reset = false;
-    if (eligibleKeys.length === 0 && keys.length > 0) {
-      // 一轮已看完（或池子不比当前批次大）：重置该空间记忆后重来
-      await reviewSeen.clear(space);
-      reset = true;
-      eligibleKeys = keys.filter((key) => !batchExclude.has(String(key)));
-      if (eligibleKeys.length === 0) eligibleKeys = keys;
-    }
-    const picks = pickRandomKeys(eligibleKeys.slice(), limit);
-    const records = await storage.getBatch(this.#cfg.storeName, picks);
-    const items = records.filter(Boolean);
+    const named = groups.filter((g) => g.id !== "all");
+    // 复合索引键 = [groupId, uid, createTime, savedAt, awemeId]：上界第三位用空数组
+    //（IDB 类型序里数组恒大于数字/字符串），恰好罩住「本组 × 本作者」的全部记录
+    const ranges = named.map((g) => IDBKeyRange.bound([g.id, id], [g.id, id, []]));
+    const counts = await storage.countIndexRanges(this.#cfg.storeName, "groupId_uid_sort", ranges);
+    const rows = named
+      .map((g, i) => ({ id: g.id, name: g.name, count: Number(counts[i]) || 0 }))
+      .filter((g) => g.count > 0)
+      .sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name)));
     sendResponse({
       ok: true,
-      items,
-      poolSize: keys.length,
-      eligible: eligibleKeys.length,
-      remaining: Math.max(0, eligibleKeys.length - items.length),
-      reset,
+      uid: id,
+      total: rows.reduce((sum, g) => sum + g.count, 0),
+      groups: rows,
     });
   }
 

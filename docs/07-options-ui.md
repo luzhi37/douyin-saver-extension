@@ -3,22 +3,25 @@
 ## 1. 布局
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│ 顶栏：域名标识 │ 搜索 │ 类型/排序 │ 批量 │ 工具菜单            │  ← 固定，可折行
-├────┬─────────────────────────────────────────┬───────────────┤
-│ 导 │ 分组条：管理分组 + 分组 tab + 滑块        │ 侧边作品栏     │
-│ 航 │                                         │ （独立坞列，   │
-│ 轨 │ 主网格（#mainGrid，唯一滚动容器）         │  可收起/拖宽） │
-│48px│                                         │               │
-│    │ 详情层（绝对覆盖网格区）                  │               │
-├────┴─────────────────────────────────────────┴───────────────┤
-│ 批量操作条（批量模式下出现）                                   │
-└──────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┬───────────────┐
+│ 顶栏：域切换按钮组 │ 当前域名 │      搜索 │ 类型/排序 │ 批量 │ 工具 │ 任务 设置 │ 侧边作品栏 │
+├──────────────────────────────────────────────────────────────┤ （独立坞列，   │
+│ 分组条：管理分组 + 分组 tab + 滑块                              │  跨两行通高，  │
+│                                                              │  可收起/拖宽） │
+│ 主网格（#mainGrid，唯一滚动容器）                              │               │
+│                                                              │               │
+│ 详情层（绝对覆盖网格区）                                        │               │
+├──────────────────────────────────────────────────────────────┤               │
+│ 批量操作条（批量模式下出现）                                    │               │
+└──────────────────────────────────────────────────────────────┴───────────────┘
 右下角：任务坞（非模态，跨域常驻）
 ```
 
-- 左侧导航轨固定 48px 纯图标，不提供展开/收起；只负责域切换、任务、设置。
-- 分组条只在网格视窗顶部，**不随网格滚动**；回顾域整条隐藏，顶栏改为“来源域 + 抽取数量 + 随机替换 / 随机增加”。
+- 左侧导航轨已下线，不再占 body 网格列；body 为「主列 + 右侧作品栏坞」两列、两行。
+- 域切换按钮组（`.domain-switch`，横向纯图标 5 钮 + 横向激活滑块）固定在顶栏最左，右侧紧邻当前域名文本（`#domainCrumb`）；切域滑块用 `translateX` + `width` 定位。
+- 「任务」「设置」按钮固定在顶栏最右（`.topbar-actions`）；任务按钮角标显示未收尾任务数，无任务时置灰。
+- 顶栏自身不换行：`.topbar-controls`（搜索 + 类型/排序/批量/工具）与 `.topbar-actions`（任务/设置）整体靠右对齐；空间不足时 `.topbar-controls` 簇内折行。视口宽 <640px 时隐藏当前域名文本。详情打开时顶栏仍整体隐藏（此时域切换滑块保留旧几何、不写 0 几何）。
+- 分组条只在网格视窗顶部，**不随网格滚动**。
 - 侧栏是跨域常驻的独立坞列：切域不收起、不清作者上下文；侧栏内是“作者作品序列”，与主网格是两套独立浏览上下文。
 - 详情层与网格同层，打开时绝对覆盖网格区；侧栏展开时由 flex 自然瓜分宽度，不做补偿定位。
 
@@ -26,12 +29,12 @@
 
 `appShell.switchDomain(domain)` 的顺序是硬约束：
 
-1. `clearActiveGrid()`：`authorViewOrder = null`、`worksViewModel.resetCaches()`、`search.resetRenderedView()`、所有网格 `abortRender()`、**O(1) 换空壳**并空闲销毁旧子树。
+1. `clearActiveGrid()`：`authorViewOrder = null`、`worksViewModel.resetCaches()`、`search.resetRenderedView()`、所有网格 `abortRender()`、同步清空共享容器（`innerHTML = ""`）。活动 DOM 被窗口容量压到几百张，清空代价与总条目数无关；不要换壳或空闲分批销毁（容器不再被替换，五个网格实例持有的容器引用始终有效）。
 2. 分组快照清空、搜索态重置、选区清空、退出批量。
 3. 计数占位：有同源分组缓存显示 `0`，无缓存显示 `…`。
 4. `detail.closeDetail()`；`mainGrid.scrollTop = 0`（尾部占位让 wipe 不再自然归零，必须显式归零）。
-5. `body.dataset.domain`、导航高亮、滑块。
-6. `store.set("domain")`、`currentGroupId = "all"`、面包屑、`worksViewModel.syncPagingState()`。
+5. `body.dataset.domain`、顶栏域切换高亮、滑块。
+6. `store.set("domain")`、`currentGroupId = "all"`、当前域名文本、`worksViewModel.syncPagingState()`。
 7. 首屏加载 `loadDomainDataSafe()`；成功且让出空闲后，静默清空上一个作品型域的内存数组。
 
 **不要恢复旧行为**：切域收起侧栏、清空 `currentAuthorSecUid`、重置侧栏宽度。侧栏是常驻工作区。
@@ -43,16 +46,16 @@
 | 域 | 取数 |
 |---|---|
 | 作品型三域 | `GET_WORKS/FAVORITES/COLLECTIONS`，首页 `page:0`，续页按 `nextCursor` 拉，`sort` 由 `pagingMode` 决定 |
-| 关注 / 候选 | `GET_FOLLOWINGS` / `GET_CANDIDATES` 单发全量 |
-| 回顾 | `GET_REVIEW`，回源 hydration；作品批次与作者批次分别渲染 |
+| 关注 / 候选 | `GET_FOLLOWINGS` / `GET_CANDIDATES` 按 `groupId` 单发装载（不分页） |
 
 分页：
 
 - 首页返回 `total` → `state.gridTotal`；`total` 同时决定预铺槽位与尾部占位。
 - 续页按 `work-record-appended` 事件逐页回填；`isPageAligned` 判断页序是否与视图序一致。
+- 作品型三域最终仍拉满当前筛选集合全量（本地搜索/全选/K-N 依赖）；页面隐藏期间续页按 `HIDDEN_PAGE_INTERVAL_MS`（2s）限速推进并在 sleep 后检查 `stale()` 代际，回可见立即恢复全速，不使用 `while (hidden)` 挂起 await。
 - 失配（加载中切排序/筛选、作者视图未完成）→ 静默累积，完成态整渲。
-- `VIEW_EXPIRED` → 清场后按同一模式整轮重试一次。
-- `AUTHOR_VIEW_INCOMPLETE` → 降级 saved 分页 + 本地 rank，重试一次。
+- `VIEW_EXPIRED` → 由 `appShell.loadDomainDataSafe` 捕获：保留当前网格 DOM、选区与 `authorViewOrder`，按 300ms / 800ms 退避重试最多 2 次（退避醒来若 `_gridLoadSeq`、域或分组已变则放弃本次重试）；耗尽后清场降级 `saved` 分页（`fetchSavedPaging()`，`retriesLeft: 0`）并弹一次「已切换按保存时间显示」提示，同时回传底层错误态。
+- `AUTHOR_VIEW_INCOMPLETE` → 降级 saved 分页（清场重拉一次，`retriesLeft: 0`）；若目标本身已是 `saved` 分页仍报错则不再重试，直接进常规错误态。
 
 `state.pagingMode` 必须在加载前同步，否则会沿用上个域的 authorCount 口径。
 
@@ -62,11 +65,10 @@
 
 `store` 是管理页唯一的数据总线：
 
-- `store.set(key, val)`：整体替换；域数据替换自增 `state.dataVersion`，作品型域与回顾域替换清空 `authorViewOrder`。
-- `store.notify(event, ...args)`：rAF 合帧派发。
-- 分页追加有专属方法：`appendWorkRecord`（降序/升序）、`appendAuthorViewRecord`（作者数视图，可延迟归并）、`prependWorkRecord`（升序前插）。
-- 静默操作：`removeWorkRecordSilent`、`updateWorkGroupSilent`、`removeAuthorRecordsSilent`、`removeReviewItemsSilent`、`clearDomainSilent`。这些方法自增 `dataVersion`，但**不 notify**，由调用方负责局部 DOM 收口。
-- `flushAuthorPendingPages`：`AUTHOR_COUNT_DEFER_MERGE` 打开时，加载期只追加不排序，收尾用归并树恢复 `savedAt` 降序，并校验代际/域/组，防止旧 load 覆盖新视图。
+- `store.set(key, val)`：整体替换；域数据替换自增 `state.dataVersion`，作品型域替换清空 `authorViewOrder`。
+- `store.notify(event, ...args)`：rAF 合帧派发。无参/幂等事件名在白名单内**按事件名帧内合并**（同帧多次只保留最后参数、跑一次）；携带增量载荷的事件（如 `work-record-appended`）逐次送达，不得并入白名单。
+- 分页追加有专属方法：`appendWorkRecord`（降序/升序）、`appendAuthorViewRecord`（作者数视图，页内排序后与域数组双指针归并）、`prependWorkRecord`（升序前插）。
+- 静默操作：`removeWorkRecordSilent`、`updateWorkGroupSilent`、`removeAuthorRecordsSilent`、`clearDomainSilent`。这些方法自增 `dataVersion`，但**不 notify**，由调用方负责局部 DOM 收口。
 
 ### 4.2 视图缓存
 
@@ -103,44 +105,53 @@ base（关键词 + 类型）
 ### 5.1 槽位模型
 
 - `#slots`：容器内**全部**卡节点（真数据卡 + 占位卡），按文档序。
-- `#totalSlots`：预铺目标 = 首页 total。
-- `#viewItems`：视图快照，键控扩容的取数源。
-- 预铺数 = `min(totalSlots, premountCap, GRID_MOUNT_MAX)`；其中 `premountCap` 在筛选态更小。
-- 未预铺的余量不挂卡，用**尾部占位** `padding-bottom` 把滚动条总长在首帧收敛为终值；滚近底部由 `#extendIfNeeded` 按需铺卡并同步收缩占位，净高恒定。
+- `#totalSlots`：已知总量（首页 total / 已加载长度），用于滚动总高与尾部占位，不等于要挂载的卡数。
+- `#viewItems`：视图快照，换窗的取数源。
+- 预铺数 = `min(totalSlots, windowCapacity)`；`windowCapacity = min(GRID_MOUNT_MAX, (2 × 余量行 + 视口行) × 列数)`，作者域首批卡落 DOM 后实测行高再收口。
+- 未预铺的余量不挂卡，用**尾部占位** `padding-bottom` 把滚动条总长在首帧收敛为终值；滚近时由换窗（`#remountWindow`）铺真卡，占位等量收缩，净高恒定。
 
 ### 5.2 活动窗口
 
-- 当已加载条目 > `GRID_MOUNT_MAX` 时进入窗口化：
-  - `#headTrim` = 窗口起点对应的视图下标；
+- 当已加载条目 > 当前窗口容量时进入窗口化：
+  - `#headTrim` = 窗口起点对应的视图下标；换窗后恒为行对齐（窗口上方的头插/删除会让它暂时偏离行边界，下一次换窗归位）；
   - 窗口外头部用 `padding-top` 代表，尾部用 `padding-bottom`；
-  - `#syncWindow()` 在视口离开舒适带时整窗重挂：
-    - 窗口未覆盖视口 → 立即重挂，否则整屏空白；
-    - 快滚期不重挂（除完全出窗）；
+  - `#syncWindow()` 按序判定：
+    - 已加载条数 ≤ 窗口容量（非窗口化）：必须 `#headTrim === 0` 且从顶铺满，否则上滚整屏空白；
+    - 窗口未覆盖视口 → 立即换窗；
+    - 快滚期到此为止（不补齐、不按舒适带换窗）；
+    - 窗口规模与容量失配（撑过容量 / 没铺满）→ 按视口位置换到满窗；
     - 舒适带留半幅滞回，避免小幅滚动反复重建；
-    - 已到列表末尾时下方没有可预铺内容，继续下滚不再重挂。
-- `#remountWindow(startRow)` 整窗重挂时，新旧窗口重叠区按 `itemKey` **原节点搬运**，只有新跨入的边行克隆骨架。禁止整窗重克隆——那会让视口内所有卡瞬间回灰骨架。
+    - 已到列表末尾时下方没有可预铺内容，继续下滚不再换窗。
+- `#remountWindow(startRow)` 换窗是**增量**的（`#slideWindow`）：新旧窗口重叠区的卡原地不动，只摘掉离开窗口的头尾（`#detachSlot`：停媒体 → 注销填充观察 → 脱 DOM），给进入窗口的头尾铺骨架。换窗前逐槽校验重叠区与快照按位对应，对不上则不动 DOM、退回 `#rebuildWindow`（按 `itemKey` 原节点搬运的整窗重建）自愈。
+- 两条路都**禁止整窗重克隆**——那会让视口内所有卡瞬间回灰骨架。
+- 换窗后按 `shift = 新头部占位 − 旧头部占位 − 行差 × 行高` 平移 `scrollTop`，视口内同一批卡原位。
 
 ### 5.3 不变量
 
-1. **`total ≤ GRID_MOUNT_MAX ⟺ #headTrim === 0`**：删除等路径把已加载数缩到上限以下时，必须重挂回顶，否则上滚整屏空白。
+1. **已加载条数 ≤ 窗口容量时必须 `#headTrim === 0` 且从顶铺满**：删除等路径把已加载数缩到容量以下时，必须换窗回顶，否则上滚整屏空白。
 2. 窗口不得越过**已加载条目**（`min(totalSlots, viewItems.length)`），不能用首页 total；否则会冲进没有数据的尾部，整屏骨架且滚动空间不断前移。
 3. 尾部占位与头部占位之和必须等于“总行数 × 行高 − 已挂窗口高度”，任何改宽/改数后都要重算。
-4. `#reserveCols` / `#reserveRowH` 在清空占位时**不能清零**：窗口重挂与远跳追赶依赖它；清零会让活动 DOM 永久停在全量。
-5. 滚动热路径禁止逐卡 `getBoundingClientRect`；可见性判定只能查 IntersectionObserver 集合。
-6. 网格容器级点击委托绑在 `#mainGrid`，不绑 `#mainContainer`——换壳重建后无需重绑。
-7. `container` 的尺寸观察用 `#mainGrid` 作为 RO 目标，不能观察 `#mainContainer`（本类会写它的高度，触发 RO 自持循环）。
+4. **槽位 i ↔ 快照 `#headTrim + i`**：`insertItems` / `removeItems` / `fillSlots` / 换窗都按它对位；增量换窗以此校验，失配即整窗重建。
+5. **填充观察器非空 ⟺ 实例活跃**：改宽落笔、停稳收口、快滚判定都据此门控；`render()` 对非空视图总是先建好它，`abortRender()` 断开。
+6. `#reserveRowH` 在清空尾部占位时**不能清零**（只随整表重置或布局键变化作废）：窗口容量与换窗依赖行高；清零会让容量回退硬上限、活动 DOM 停在全量。
+7. 滚动热路径禁止逐卡 `getBoundingClientRect`；可见性判定只能查 IntersectionObserver 集合。
+8. 网格容器级点击委托与 scroll 监听绑在 `#mainGrid`（滚动容器），不绑 `#mainContainer`：五个网格实例共用一个滚动容器，容器内容随时会被清空重铺。
+9. `container` 的尺寸观察用 `#mainGrid` 作为 RO 目标，不能观察 `#mainContainer`（本类会写它的高度，触发 RO 自持循环）。
 
 ### 5.4 渲染
 
-- `render()` 先停媒体、按 key 收集可复用节点、O(1) 换壳（槽位数 > `RENDER_SHELL_SWAP_MIN` 时），再重置实例状态。
-- 两段式铺设：首段同步挂载（`RENDER_CHUNK_SIZE` 张），余量在游离 fragment 内按时间预算分帧拼装，最后**一次**挂载。容器全程只经历 2 次插入，避免逐帧追加导致的 O(N²) 布局。
-- 首段卡有入场动画；回填/扩容卡直接呈现。
-- 小列表/非活动容器走同步 `innerHTML` 清空。
+- `render()` 先停媒体、按 key 收集可复用节点（**同键且同对象**才复用），再同步清空容器（`innerHTML = ""`）并重置实例状态。不换壳、不空闲分批销毁：活动 DOM 只有窗口规模，同步清空已足够快。
+- 两段式铺设：首段同步挂载（`CHUNK_SIZE` 张），余量在游离 fragment 内按时间预算分帧拼装，最后**一次**挂载。容器全程只经历 2 次插入，避免逐帧追加导致的 O(N²) 布局。
+- 骨架/占位卡交给填充观察圈；复用命中的已填充卡内容仍在，不观察。
+- 首段卡有入场动画；回填/换窗新铺的卡直接呈现。
+- 空列表只显示空态，不建观察器（实例保持非活跃）。
 
 ### 5.5 快滚与停稳
 
-- 快滚判定按 `scroll` 帧间位移；快滚期冻结填充与降级，只在“视口完全出窗”时重挂。
-- 滚轮平滑滚动达不到阈值，由 `settle-checker` 在滚动静止一帧后补“丢积压 + 视口带区直填”。
+- 快滚判定按 `scroll` 事件帧间位移，且只在事件时刻判定；rAF 侧的读取者一律不推进基准。
+- 快滚期冻结填充与窗口换位，只在“视口完全出窗”时换窗。
+- 停稳收口只有一条通道 `#scheduleSettleCheck()`：每个 scroll 事件登记一帧轮询，某一帧内没有新的 scroll 事件即停稳 → 转出快滚态、`#refillBand()`（丢积压 + 视口带区直填：视口内骨架优先入队，其余保持带区文档序；drain 仍 FIFO、预算 `FRAME_BUDGET_MS`）、`#syncWindow()`、起跑填充 drain。滚轮平滑滚动（达不到快滚阈值）走同一条路。
+- 主网格没有降级圈：活动 DOM 已由窗口规模封顶，卡片滚远后随窗口一起摘除。`UNLOAD_ROOT_MARGIN` 只作用于侧边作品栏。
 - 程序化 `scrollTop` 写入必须调用 `noteProgrammaticScroll()`，否则会被误判为用户快滚。
 
 ## 6. 作品网格
@@ -159,6 +170,9 @@ base（关键词 + 类型）
 - 普通点击 → 打开侧栏作者作品列表。
 - 批量模式：头像+昵称行（`.following-main`）参与勾选，其余区域仍打开侧栏。
 - 关注/候选两域共用卡片类名，实例用 `state.domain !== this.#domain` 守卫，防同作者双触发。
+- 卡片「更新日期」只到日期级（`formatUpdateTime`：零填充 `YYYY-MM-DD`，与作品卡 `formatPublishDate` 同形），不显示时分秒、不出现「今天 / M月D日」这类相对写法；侧栏作者头共用同一口径。
+- 校准异常标记：记录 `calibrateStatus` 为 `private` / `not_found` / `invisible` / `error` 时，卡片在作品数与更新日期之间显示警告色短标签（私密不可见 / 账号不存在 / 作品不可见 / 校准失败）；`title` 给出原因、`calibrateDetail` 与最近校准日期。前三种账号级不可见通过 `authorDisplayStats` 显示 `0 作品` 与 `—` 日期（落库清零，排序也按 0 处理），按作品数/更新日期升序可直接找到；`error` 保留旧值。正常与未校准不显示标签。
+- 作者域排序（`#sbFollowSort`）：保存时间 / 作品数量 / 更新日期。
 
 ## 8. 侧栏
 
@@ -167,9 +181,12 @@ base（关键词 + 类型）
 - 由作者卡/作品底栏/详情底栏昵称/详情右缘头像打开；按 `secUid` 加载作者作品分页。
 - 虚拟列表 + 头部裁剪：`#loadedWorks` 保留全部已加载记录引用，`headDropped` 记录从 DOM 头部摘除的条数；上滚到阈值按整页重建，并按“重建保护线”避免同页反复摘/补。
 - 卡宽独立于主网格（`--sb-card-size`），有自己的列数/档位/间距；改主网格卡宽不影响侧栏。
-- 作者头显示昵称、头像、作品数、最近更新；`RESOLVE_AUTHOR_STATS` 精准取作品数，侧栏列表终点对账上调。
-- 作者头动作：关注/取消关注、加入/移出候选、导入作品域。跨域统计用 `GET_AUTHOR_BY_UID` 补。
-- 点作品卡 → `detail.openDetailExternal(work, list)`：**外部导航源**。关闭详情不恢复主网格滚动。
+- 作者头单行（无头像）：左段昵称/成员域 chip + 作品数/最近更新日期 + 入库分组分布（只列有记录的分组，只读文本、不可点；不显示「入库 N」总量标签），右端入库/添加/收起动作；侧栏宽 <480px 时分组分布整体隐藏，优先保留昵称/统计/动作。作品数由 `RESOLVE_AUTHOR_STATS` 精准取、侧栏列表终点对账上调，并连同首屏 `max(create_time)` 经 `PATCH_AUTHOR_STATS` 回写关注/候选两域（只补已存在的记录、只增不减）——作者域的「作品数/最近更新」与侧栏看到的一致；分组分布由 `GET_AUTHOR_WORK_GROUPS` 只读索引 count（`groupId_uid_sort` 逐组），跨域统计用 `GET_AUTHOR_BY_UID` 补。
+- 作者头校准状态：`RESOLVE_AUTHOR_STATS` 失败归类或记录里落的 `calibrateStatus` 为异常时，在作品数前显示警告色标签（私密不可见 / 账号不存在 / 作品不可见 / 校准失败），`title` 含原因、细节与最近校准时间；账号级不可见且侧栏尚未加载到作品时，头部作品数按 `0 作品` 展示且不显示最近更新日期；侧栏已实际加载到作品时隐藏 `private` / `not_found` / `invisible` 这类账号级过时结论。作者域打开侧栏触发的单条校准无论成败都会回传状态并即时刷新作者头与卡片。
+- 分组分布是**纯文本**（组名 + 条数）：不可点、无跳转、不落任何过滤条件；条目只用于读出该作者已入库作品落在哪些组。
+- 作者头动作：「入库」导入该作者全部作品到作品域，「添加」加入/移出候选域（成员时切为移除图标），「收起」折叠面板；关注成员资格只由 chip 展示，没有动作入口。
+- 作者头成员资格（chip / 「添加」按钮态）以面板内缓存为准：打开作者时按当前作者域或主键集初始化，`GET_AUTHOR_BY_UID` 回包与加入/移除动作校正；侧栏是跨域常驻工作区，作者域记录被删（本入口移除或主网格批量删除）后只摘对应域、另一域保留——不能按 `state.domain` 现算，否则删完仍显示「候选」并卡在「移除候选域」。删除动作推进成员资格代际，早于动作发起的档案回包不得回写成员资格。
+- 点作品卡 → `detail.openDetailExternal(work, list)`：**外部导航源**。点选作品卡点亮品牌蓝整圈描边（`.sidebar-work-item.active`，与主网格 `.sidebar-active` 同色 `--ui-accent` 且压过 hover 灰边），**与主网格源卡蓝框互斥**（点亮侧栏时清主网格 `.sidebar-active`；`openSidebar` 重置列表时清侧栏选中，全页至多一处蓝框）。详情内 ↑/↓、滚轮与 K/N 切换随当前作品同步移动，关闭详情保留作浏览位置标记，换作者/重置列表清空、头部裁剪重建按 `#activeWorkId` 恢复。关闭详情不恢复主网格滚动。
 - 侧栏卡片 ♥/★/存入 与详情右缘三钮经 `workReactionSync` 双向同步（动作成功后广播，不重发请求）。
 
 ## 9. 详情
@@ -217,23 +234,26 @@ base（关键词 + 类型）
 - 锚点不在视图：退化为仅选目标，并把锚点移到目标。
 - 用户重定义结果集（排序/关键词/类型/逆序/清除/切组/整域重载）→ `batch.resetSelection()`，选区与锚点一起作废，批量模式保留。
 - 勾选 UI 必须走 `batch.updateCheckboxDOM(el, selected)`，否则勾选图标透明。
-- 快捷键（批量模式、非输入框、无弹窗/详情）：`Ctrl/Cmd+A` 全选、`Delete` 删除、`I` 入库、`M` 移动、`D` 下载。
+- 快捷键（批量模式、非输入框、无弹窗/详情）：`Ctrl/Cmd+A` 全选、`Delete` 删除、`M` 移动、`D` 下载。
 
 ## 11. 搜索与键盘
 
 - 搜索显式提交：Enter（IME 组合中让位）或点 🔍；输入不即时响应。
-- `✕` 只清关键词，保留排序/类型。
+- `✕` 清关键词，保留排序/类型。
 - 排序下拉把“键 + 方向”合并为单值 token（`saved-desc` / `authorCount-asc`）。
+- 顶栏类型/排序是**图标触发器**（漏斗 / ↑↓），不是文案下拉：值不占位，靠 `aria-label`（`作品类型：视频`，`SelectMenu` 的 `announceValue`）与选中勾表达；改了筛选/排序不点亮触发器。
 - 域切换重置搜索态；筛选不写 URL hash。
 - Esc 层级：弹窗 → 详情 → 当前元素失焦。
 - `?` 打开快捷键速查。
-- 顶栏窄窗按控件簇整体折行，不拆散“搜索 + 筛选”。
+- 顶栏窄窗自身不换行（域切换恒左、任务/设置恒右），由右侧控件簇内部折行（空间不足时搜索与尾部筛选/批量/工具簇再分行），不拆散类型/排序/批量/工具。
 
 ## 12. 任务坞
 
-- 非模态，右下角，跨域常驻；导航轨“任务”按钮显示非终态数量。
+- 非模态，右下角，跨域常驻；顶栏“任务”按钮显示非终态数量。
+- 坞头恒为通用“任务”（Title 15/20、600），与顶栏/弹窗头同档（48px 高、8px 内距、32px 图标钮；侧栏作者头同为 48px 单行）；任务名、状态词与进度都在条目行内（1 个与多个任务同一套结构）；单任务只隐藏任务点阵。
 - 只消费 `TASK_PROGRESS` / `TASK_DONE` / `TASK_QUEUE_CHANGED` / `GET_TASK_STATE`；不写 store、不触发网格重渲。
 - 每个 kind 有独立文案模板；终态行保留到用户关闭。
+- 校准分流三桶（通过 / 失效 / 未完成）适用作品型三域与作者域（关注 / 候选）校准；终态「确认移入」一次移动两桶（通过 →「校准通过」、失效 →「稍后删除」），确认前同域同源组不可再起一批。
 - 暂停行显示最后一次进度快照，不读终态字段。
 - `FINISHING` 行等本域整域重载落笔后才出现“稍后删除/关闭”。
 - 本地任务（导出、批量下载）也入坞，但不占 background 队列、不受 `BUSY` 限制。
@@ -243,6 +263,8 @@ base（关键词 + 类型）
 - `createProbeQueue` 三处共用：作品封面、作者头像、侧栏封面。rAF 分帧、`new Image()` 离屏探针、成功才提交。
 - **可见优先**：每帧扫全队列，先派视口内目标；预取带只在本帧没有可见目标时按 `prefetchCap` 放行。禁止只扫队首 N 项。
 - 可见性判定必须用 `utils.createOnScreenSet` 的 IO 集合（O(1) 查表），禁止逐项 `getBoundingClientRect`。
+- 观察目标在节点摘除/替换前必须 `unobserve`（整表清场走 disconnect + 重建）：IntersectionObserver 强引用已观察目标，只 observe 不注销会让已卸载卡片的 DOM 长期滞留并随翻页/切域线性增长。
+- 队列无可见目标且预取名额已满时会停链休眠；`createOnScreenSet` 目标进入视口时必须回调调用方 `probeQueue.wake()` 唤醒，禁止只靠 `enqueue` / 探针落定唤醒（否则滚动带进视口的已入队任务要等在途预取结束才派发）。
 - 队列超 `maxQueue` 从队首丢弃积压预取项；代际（`dataset.gen`）作废旧任务。
 - 封面 URL 记在 `dataset.coverUrl`，同 URL 不重复入队；不引入封面本地缓存。
 - 全局媒体熔断 `mediaHealth`：网格/侧栏/详情共享失败窗口与冷却期。
@@ -251,7 +273,8 @@ base（关键词 + 类型）
 
 - 弹窗栈由 `dialog` 管理；`state.activeDialog` 在挂载时写入；`state.preventDialogClose` 在长操作期间锁关闭（`try/finally` 释放）。
 - 设置面板关闭前 `settings.saveBeforeClose()` 保存运行参数；校验失败保持打开。
-- 设置分组：外观、网络与下载、独立模式、数据管理、任务调度、网格、侧边栏、媒体、诊断。
+- 设置导航为单一列表：外观、网络与下载、独立模式、数据管理、任务调度、性能、诊断。
+- 性能页只保留首屏条数、活动卡片上限、侧栏触底距离三项；侧栏默认展开列数仍在「外观 → 侧边栏卡片」。加载调度、渲染/填充预算、探针与熔断、侧栏裁剪/重建等为固定内部常量，不再暴露到设置页。
 - 主题在 `theme-boot.js` 首帧应用，避免闪白；主题偏好存 `localStorage.douyin_ui_theme`。
 - 外观偏好（卡片尺寸/间隙/预载）存 `localStorage.douyin_appearance`，`appearance.apply()` 写 CSS 变量；改动后 `appShell.applyAppearance()` 统一让侧栏与网格重落布局。
 
@@ -264,6 +287,6 @@ base（关键词 + 类型）
 5. 网格会话关闭详情才恢复滚动；侧栏会话不恢复。
 6. 图片槽位用 `div + background-image`；禁止 `<img src>`。
 7. 勾选必须走 `batch.updateCheckboxDOM`；Shift 区间必须替换而非并集。
-8. 临时 `display:none` 的容器内禁止测量并写几何（分组滑块在详情打开时 `offsetWidth = 0`，必须保留旧几何）。
+8. 临时 `display:none` 的容器内禁止测量并写几何（详情打开时顶栏与分组条 `offsetWidth = 0`，域切换滑块与分组滑块必须保留旧几何）。
 9. 网格容器级委托绑 `#mainGrid`；自带 display 的组件类必须成对声明 `.X.hidden`。
 10. 侧栏是跨域常驻工作区：切域不收起、不清作者上下文、不重置宽度。

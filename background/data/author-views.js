@@ -3,7 +3,7 @@
 // 不再在 SW 常驻 N 个 id。legacy 模式保留原全量索引视图，覆盖空 uid / 类型混杂的旧库；
 // incomplete 模式仍抛 AUTHOR_VIEW_INCOMPLETE，由 options 降级 saved 分页。
 // token / epoch / rev 失效语义与方案 B 一致：任何数据写入都会让 rev 前进，
-// 续页读到旧 rev 返回 VIEW_EXPIRED，options 整轮重载，禁止静默错序或跨组记录。
+// 续页读到旧 rev 返回 VIEW_EXPIRED 上抛，由 appShell 统一退避重试、耗尽后降级 saved 分页，禁止静默错序或跨组记录。
 import { CONFIG, DOMAIN_CONFIG } from "../core.js";
 import { storage } from "./storage.js";
 import {

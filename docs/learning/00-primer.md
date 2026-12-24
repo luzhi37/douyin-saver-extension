@@ -66,7 +66,7 @@ HTML → DOM 树 → 样式计算 → 布局（算坐标/尺寸）→ 绘制 →
 |---|---|---|
 | `localStorage` | 同步、小容量、按页面源隔离 | 管理页主题/外观偏好 |
 | `chrome.storage.local` | 异步、扩展级、可跨页面 | 配置、Cookie 快照、凭据、模式开关 |
-| IndexedDB | 异步、大容量、事务、索引 | 六域业务数据 |
+| IndexedDB | 异步、大容量、事务、索引 | 五域业务数据 |
 
 IndexedDB 几个词：
 
@@ -278,8 +278,6 @@ for (const item of list) {} // 遍历可迭代对象
 04-signing.md          独立模式、ABogus、webSign、DNR
   ↓
 09-import-export.md    分块备份、导入对账
-  ↓
-10-review.md           随机回顾、reviewSeen
   ↓
 11-performance-playbook.md  优化总表、代价与测量
 

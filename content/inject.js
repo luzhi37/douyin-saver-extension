@@ -72,6 +72,8 @@
       // 连续未命中后的自适应延迟（无播放器页面退避，2s 兜底仍会补扫）
       OBSERVER_BACKOFF: [100, 250, 500],
       OBSERVER_FALLBACK: 2000,
+      // 静止页兜底扫描间隔退避阶梯（2s → 5s → 15s → 30s 封顶；有 DOM 活动/新注入/位置修正即复位 2s）
+      FALLBACK_BACKOFF: [2000, 5000, 15000, 30000],
     },
     EVENTS: {
       CAPTURE_WORKS: "DY_CAPTURE_WORKS",
@@ -106,6 +108,8 @@
       CAPTURE_BROWSER_FEATURES: "DY_CAPTURE_BROWSER_FEATURES",
       CAPTURE_FAVORITE_GUARD_REQUEST: "DY_CAPTURE_FAVORITE_GUARD_REQUEST",
       CAPTURE_FAVORITE_GUARD_RESULT: "DY_CAPTURE_FAVORITE_GUARD_RESULT",
+      CAPTURE_FAVORITE_GUARD_PUSH: "DY_CAPTURE_FAVORITE_GUARD_PUSH",
+      CAPTURE_MSTOKEN_PUSH: "DY_CAPTURE_MSTOKEN_PUSH",
     },
   };
 
@@ -146,6 +150,32 @@
     ["favorite", CONFIG.API.FAVORITE],
     ["detail", CONFIG.API.DETAIL],
   ];
+
+  // ---------- MsTokenPush ----------
+  // 页面请求 query 里的 msToken 是当前会话正在使用的真 token，但 stripSdkKeys 会在
+  // 缓存签名参数时把它剥掉。这里在剥离前旁路捕获并节流推给 content → background，
+  // 作为 bytedance.com Cookie（需主机权限读取）与 mssdk 兑换之外的稳定来源。
+  class MsTokenPush {
+    #lastToken = "";
+    #lastAt = 0;
+    #MIN_INTERVAL = 10 * 60 * 1000;
+
+    note(token, url = "") {
+      const value = String(token || "").trim();
+      if (value.length < 16) return;
+      const now = Date.now();
+      if (value === this.#lastToken && now - this.#lastAt < this.#MIN_INTERVAL) return;
+      this.#lastToken = value;
+      this.#lastAt = now;
+      document.dispatchEvent(
+        new CustomEvent(CONFIG.EVENTS.CAPTURE_MSTOKEN_PUSH, {
+          detail: { token: value, url: String(url || ""), at: now },
+        }),
+      );
+    }
+  }
+  const msTokenPush = new MsTokenPush();
+
   class SignatureCapture {
     // 六端点捕获缓存（表驱动）：key → 参数 Map。端点串互不为子串，同一 URL 至多命中一个键
     #queries = new Map();
@@ -159,6 +189,16 @@
         if (typeof url !== "string" || url.indexOf("/aweme/v1/web/") === -1) return;
         const u = parsedUrl || new URL(url);
         const path = u.pathname;
+        // 旁路捕获 msToken：必须在 stripSdkKeys 之前取，否则页面真 token 会被丢弃。
+        // 用 search 字符串直接匹配而非 searchParams.get：非 msToken 请求不解析整串 query。
+        const msTokenMatch = /[?&]msToken=([^&]*)/.exec(u.search);
+        if (msTokenMatch && msTokenMatch[1]) {
+          let msToken = msTokenMatch[1];
+          try {
+            msToken = decodeURIComponent(msToken);
+          } catch {}
+          msTokenPush.note(msToken, url);
+        }
         if (!CAPTURE_FIELDS.some(([, api]) => path.includes(api))) return;
         const params = new Map();
         for (const entry of u.searchParams.entries()) params.set(entry[0], entry[1]);
@@ -303,8 +343,67 @@
         dtraitUrl: this.#dtraitUrl,
       };
     }
+
+    // 页面侧材料快照：localStorage 四项 + 最近抓到的 dtrait/csrf。捕获请求与就绪
+    // 推送共用同一份字段口径，避免两处各拼一份、推送缺字段被后台判无效。
+    readMaterials() {
+      const read = (key) => {
+        try {
+          return localStorage.getItem(key) || "";
+        } catch {
+          return "";
+        }
+      };
+      return {
+        signKey: read(CONFIG.GUARD_SIGN_KEY),
+        certKey: read(CONFIG.SECURITY_KEY),
+        serverCertKey: read(CONFIG.SERVER_CERT_KEY),
+        cryptKey: read(CONFIG.CRYPT_KEY),
+        signAt: Date.now(),
+        ...this.snapshot(),
+      };
+    }
   }
   const guardCapture = new GuardCapture();
+
+  // ---------- GuardPush ----------
+  // 页面材料就绪主动推送：s_sdk_sign_data_key 由安全 SDK 在页面加载后才写入，dtrait
+  // 也要页面先发出请求才有。两者齐备后向 content 推一次，由 background favorite-guard
+  // 落库——打开抖音标签页即可自动刷新凭据缓存，不必等用户去设置页点「刷新全部」。
+  // 每次页面加载最多推一次；扩展更新后旧标签页没有对应监听时推送被忽略，手动刷新兜底。
+  class GuardPush {
+    #timer = null;
+    #attempts = 0;
+    #MAX_ATTEMPTS = 30; // 1s × 30：覆盖安全 SDK 初始化与首个带 dtrait 的页面请求
+    #INTERVAL = 1000;
+    #pushed = false;
+
+    start() {
+      // 扩展重载后同文档可能二次注入：只允许第一个实例轮询并推送
+      if (window.__dyManagerGuardPushStarted) return;
+      window.__dyManagerGuardPushStarted = true;
+      // 后台标签页计时器可能被节流：切回可见时补一次检查（已推送/仍未就绪则无副作用）
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) this.#tick();
+      });
+      this.#tick();
+    }
+
+    #tick() {
+      if (this.#pushed) return;
+      const materials = guardCapture.readMaterials();
+      if (materials.signKey && materials.dtrait) {
+        this.#pushed = true;
+        document.dispatchEvent(
+          new CustomEvent(CONFIG.EVENTS.CAPTURE_FAVORITE_GUARD_PUSH, { detail: materials }),
+        );
+        return;
+      }
+      if (++this.#attempts >= this.#MAX_ATTEMPTS) return;
+      this.#timer = setTimeout(() => this.#tick(), this.#INTERVAL);
+    }
+  }
+  const guardPush = new GuardPush();
 
   // ---------- WorkExtractor ----------
   // 作品提取：从响应/React fiber 还原 Work 结构。
@@ -1060,6 +1159,9 @@
     #observerTimer = null;
     #fallbackTimer = null;
     #misses = 0;
+    #alignCheckedAt = new WeakMap();
+    #fallbackDelay = CONFIG.BUTTON.OBSERVER_FALLBACK;
+    #lastAlignChanged = false;
 
     constructor() {
       // 扩展重载后注入脚本可能在同一文档执行第二次：play 监听与已存推送只绑一次
@@ -1268,6 +1370,15 @@
           overflow: visible;
           width: 32px;
           height: 32px;
+          /* xg-right-grid 是 flex 容器、默认 align-items: stretch；本按钮写死 32px 高后
+             stretch 失效会贴顶，先用 align-self: center 相对行高做基线居中。
+             注意：抖音原生图标的视觉中心不一定等于网格几何中心（搜索页原生图标中心
+             在 40px 行顶下约 25px，比行中心低约 5px），注入后由 #alignSaveButton()
+             量原生可见图形中心，以内联 top 补齐这段差值。 */
+          align-self: center;
+          display: flex;
+          align-items: center;
+          justify-content: center;
           /* xgplayer 的跨域样式对本按钮的 margin 优先级更高，这里强制对齐原生图标间距：
              右侧贴齐按钮组边缘，与左侧满屏按钮之间保留 4px */
           margin-left: 4px !important;
@@ -1285,7 +1396,7 @@
           min-width: 14px;
           height: 14px;
           padding: 0;
-          border-radius: 50%;
+          border-radius: 8px;
           color: #fff;
           font-size: 9px;
           line-height: 14px;
@@ -1310,7 +1421,7 @@
           margin: auto;
           width: 5px;
           height: 5px;
-          border-radius: 50%;
+          border-radius: 8px;
           background: #fff;
         }
         .basePlayerContainer .${CONFIG.BUTTON.CLASS_SAVE}.is-work-saved .dy-saver-badge--work {
@@ -1374,25 +1485,87 @@
       document.dispatchEvent(new CustomEvent(CONFIG.EVENTS.BUTTON_CLICK, { detail: { fullWork } }));
     }
 
+    // 对齐同排原生图标的实际垂直中心：CSS 的 align-self:center 只能对齐到网格几何中心，
+    // 但抖音部分播放器（搜索页）的原生图标整体偏下（40px 行里视觉中心约 25px）。
+    // 这里量原生图标可见图形（svg/img）的中心，用内联 top 把本按钮 svg 中心补到同一水平线；
+    // 量不到原生图标（尚未渲染/隐藏）时保持 CSS 居中兜底，后续注入扫描会重试。
+    // 第一阶段：只读几何，返回待应用的对齐信息；不写 style/dataset、不触发样式失效
+    #measureSaveButtonAlign(grid, saveBtn) {
+      const now = Date.now();
+      if (saveBtn.dataset.alignTop && now - (this.#alignCheckedAt.get(saveBtn) || 0) < 1000) return null;
+      let refCenter = null;
+      let fallbackCenter = null;
+      for (const child of grid.children) {
+        if (child === saveBtn) continue;
+        const box = child.getBoundingClientRect();
+        if (!box.height) continue;
+        const glyph = child.querySelector("svg, img");
+        if (glyph) {
+          const r = glyph.getBoundingClientRect();
+          if (r.height) {
+            refCenter = r.top + r.height / 2;
+            break;
+          }
+        }
+        if (fallbackCenter == null && child.tagName === "XG-ICON") {
+          fallbackCenter = box.top + box.height / 2;
+        }
+      }
+      if (refCenter == null) refCenter = fallbackCenter;
+      if (refCenter == null) return null;
+      const self = (saveBtn.querySelector("svg") || saveBtn).getBoundingClientRect();
+      if (!self.height) return null;
+      const current = parseFloat(saveBtn.style.top) || 0;
+      const next = current + refCenter - (self.top + self.height / 2);
+      const key = (Math.round(next * 100) / 100).toFixed(2);
+      return { saveBtn, next, key, now };
+    }
+
+    // 第二阶段：批量测量完成后统一写样式（相同 key 跳过 style.top 写入，但仍刷新节流戳）
+    #applySaveButtonAlign(item) {
+      if (!item) return false;
+      const { saveBtn, key, now } = item;
+      this.#alignCheckedAt.set(saveBtn, now);
+      if (saveBtn.dataset.alignTop === key) return false;
+      saveBtn.dataset.alignTop = key;
+      saveBtn.style.top = `${key}px`;
+      return true;
+    }
+
     #injectButtons() {
       const grids = document.querySelectorAll(CONFIG.BUTTON.GRID);
-      let injected = 0;
+      const toMeasure = [];
+      const newButtons = [];
       for (const grid of grids) {
         // 按钮是 grid.prepend 的直接子节点：:scope > 判幂等，避免 $.has() 让选择器
-        // 放弃快路径；已注入的 grid 直接跳过
-        if (grid.querySelector(`:scope > .${CONFIG.BUTTON.CLASS_SAVE}`)) continue;
+        // 放弃快路径；已注入的 grid 只需重新对齐（播放器尺寸/原生样式变化后自校正）
+        const existing = grid.querySelector(`:scope > .${CONFIG.BUTTON.CLASS_SAVE}`);
+        if (existing) {
+          toMeasure.push([grid, existing]);
+          continue;
+        }
         const saveBtn = this.#createSaveButton();
         saveBtn.addEventListener("click", (e) => this.#onSaveButtonClick(saveBtn, e));
         grid.prepend(saveBtn);
-        // 注入即查一次（不依赖播放状态）：视频切换由 play 事件补查，悬停再兜底；
-        // 同一 awemeId 在 content 侧有 TTL 缓存，重复容器不会重复回源
-        this.#refreshStatus(saveBtn, true);
-        injected++;
+        toMeasure.push([grid, saveBtn]);
+        newButtons.push(saveBtn);
       }
-      return injected;
+      // 先集中测量完所有容器的 rect，再统一写 style.top，最后刷新状态角标：全程无跨容器读-写交错 reflow
+      const measured = toMeasure.map(([g, b]) => this.#measureSaveButtonAlign(g, b));
+      let aligned = 0;
+      for (const item of measured) {
+        if (this.#applySaveButtonAlign(item)) aligned++;
+      }
+      this.#lastAlignChanged = aligned > 0;
+      // 注入即查一次（不依赖播放状态）：视频切换由 play 事件补查，悬停再兜底；
+      // 同一 awemeId 在 content 侧有 TTL 缓存，重复容器不会重复回源
+      for (const b of newButtons) this.#refreshStatus(b, true);
+      return newButtons.length;
     }
 
     #scheduleInject() {
+      // 有 DOM mutation 活动即恢复基础兜底间隔
+      this.#fallbackDelay = CONFIG.BUTTON.OBSERVER_FALLBACK;
       if (this.#observerTimer) return;
       const table = CONFIG.BUTTON.OBSERVER_BACKOFF;
       const delay = table[Math.min(this.#misses, table.length - 1)];
@@ -1405,11 +1578,21 @@
 
     #armFallback() {
       clearTimeout(this.#fallbackTimer);
+      const delay = this.#fallbackDelay;
       this.#fallbackTimer = setTimeout(() => {
         this.#fallbackTimer = null;
-        this.#injectButtons();
+        const injected = this.#injectButtons();
+        // 本次无新注入且未修正任何按钮位置：视为空闲，按 FALLBACK_BACKOFF 阶梯退避（2s→5s→15s→30s）
+        const table = CONFIG.BUTTON.FALLBACK_BACKOFF;
+        if (injected === 0 && !this.#lastAlignChanged) {
+          const idx = table.indexOf(delay);
+          this.#fallbackDelay =
+            idx >= 0 && idx < table.length - 1 ? table[idx + 1] : Math.min(table[table.length - 1], delay * 2);
+        } else {
+          this.#fallbackDelay = CONFIG.BUTTON.OBSERVER_FALLBACK;
+        }
         this.#armFallback();
-      }, CONFIG.BUTTON.OBSERVER_FALLBACK);
+      }, delay);
     }
 
     start() {
@@ -1436,6 +1619,7 @@
         }
         this.#observer?.observe(document, { subtree: true, childList: true });
         this.#misses = 0;
+        this.#fallbackDelay = CONFIG.BUTTON.OBSERVER_FALLBACK;
         this.#injectButtons();
         this.#armFallback();
       });
@@ -1662,42 +1846,11 @@
     #onCaptureFavoriteGuard(e) {
       const requestId = e.detail?.requestId;
       if (!requestId) return;
-      let signKey = "";
-      let certKey = "";
-      let serverCertKey = "";
-      let cryptKey = "";
-      try {
-        signKey = localStorage.getItem(CONFIG.GUARD_SIGN_KEY) || "";
-      } catch {
-        signKey = "";
-      }
-      try {
-        certKey = localStorage.getItem(CONFIG.SECURITY_KEY) || "";
-      } catch {
-        certKey = "";
-      }
-      // 纯算材料：服务端证书（ECDH 对端）+ 本地 EC 密钥对（client_cert 来源）。
-      // 读取失败不影响捕获主流程，缺失时由 background 的派生路径报错。
-      try {
-        serverCertKey = localStorage.getItem(CONFIG.SERVER_CERT_KEY) || "";
-      } catch {
-        serverCertKey = "";
-      }
-      try {
-        cryptKey = localStorage.getItem(CONFIG.CRYPT_KEY) || "";
-      } catch {
-        cryptKey = "";
-      }
-      const guard = guardCapture.snapshot();
-      const error = !signKey ? "NO_SIGN_KEY" : !guard.dtrait ? "NO_DTRAIT" : "";
+      const materials = guardCapture.readMaterials();
+      const error = !materials.signKey ? "NO_SIGN_KEY" : !materials.dtrait ? "NO_DTRAIT" : "";
       this.#dispatchResult(CONFIG.EVENTS.CAPTURE_FAVORITE_GUARD_RESULT, {
         requestId,
-        signKey,
-        certKey,
-        serverCertKey,
-        cryptKey,
-        signAt: Date.now(),
-        ...guard,
+        ...materials,
         error,
       });
     }
@@ -1710,6 +1863,7 @@
     document.dispatchEvent(
       new CustomEvent(CONFIG.EVENTS.CAPTURE_BROWSER_FEATURES, { detail: apiClient.collectBrowserFeatures() }),
     );
+    guardPush.start();
     buttonInjector.start();
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

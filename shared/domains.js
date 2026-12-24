@@ -1,12 +1,12 @@
-// ---------- 六域事实表（background / options 单一来源） ----------
+// ---------- 五域事实表（background / options 单一来源） ----------
 // 纯常量模块：不依赖 chrome.* / DOM。新增/调整域只改这里。
 //
 // 三个键位语义不同，禁止混用：
 //   idField  → 存储表主键（GET_* 分页 / 合并落库用）
 //   idKey    → 内存条目键（options 视图 / 批量勾选用）
 //   itemKey  → GET_* 响应里的数组键
-// 仅 review 三者取值不同（reviewId / sourceId / reviewItems）：存储的是批次引用，
-// 展示的是回源后的作品或作者，直接按同名合并会写坏回顾域。
+// 五域的 idField 与 idKey 同值、itemKey 即域名。已移除的「回顾」域是唯一例外（三者各异、
+// 存批次引用）——再引入这类「引用型」域时，不得按同名合并直接落库。
 
 export const STORAGE_KEYS = {
   WORKS: "works",
@@ -19,8 +19,6 @@ export const STORAGE_KEYS = {
   COLLECTIONS_GROUPS: "collections_groups",
   CANDIDATES: "candidates",
   CANDIDATES_GROUPS: "candidates_groups",
-  REVIEW: "review",
-  REVIEW_GROUPS: "review_groups",
 };
 
 // 各域默认分组结构一致（全部 → 未分组），共用同一份定义；
@@ -32,9 +30,12 @@ export const DEFAULT_GROUPS = [
 
 export const GROUP_IDS = { UNCATEGORIZED: "uncategorized" };
 
-// 六域事实表：键序即 options 设置弹窗「数据管理 → 备份与重置」区的列内按钮顺序（works → review），禁止随意调整
-// canCalibrate / canSync：导航轨「校准」「同步」按钮的域能力（2026-11-23）。
-// 校准 = 重取已存记录（works/followings/candidates）；同步 = 扫描账号原生列表（favorites/collections/followings）。
+// 五域事实表：键序即 options 设置弹窗「数据管理 → 备份与重置」区的列内按钮顺序（works → candidates），禁止随意调整
+// canCalibrate / canScan / canCleanup：顶栏工具菜单「校准」「扫描」「清理」按钮的域能力
+// （2026-11-23；2026-12-12「同步」更名「扫描」；2026-12-16 清理自工具弹窗迁入工具菜单）。
+// 校准 = 重取已存记录（works/favorites/collections/followings/candidates）；
+// 扫描 = 扫描账号原生列表（favorites/collections/followings）；
+// 清理 = 本地关注全集比对后移入「稍后删除」（favorites/collections 清未关注作者作品，candidates 清已关注作者）。
 export const DOMAINS = {
   works: {
     label: "作品",
@@ -47,7 +48,8 @@ export const DOMAINS = {
     isAuthorRecord: false,
     canImportExport: true,
     canCalibrate: true,
-    canSync: false,
+    canScan: false,
+    canCleanup: false,
   },
   followings: {
     label: "关注",
@@ -61,7 +63,8 @@ export const DOMAINS = {
     isAuthorRecord: true,
     canImportExport: true,
     canCalibrate: true,
-    canSync: true,
+    canScan: true,
+    canCleanup: false,
   },
   favorites: {
     label: "点赞",
@@ -73,8 +76,9 @@ export const DOMAINS = {
     defaultGroups: DEFAULT_GROUPS,
     isAuthorRecord: false,
     canImportExport: true,
-    canCalibrate: false,
-    canSync: true,
+    canCalibrate: true,
+    canScan: true,
+    canCleanup: true,
   },
   collections: {
     label: "收藏",
@@ -86,8 +90,9 @@ export const DOMAINS = {
     defaultGroups: DEFAULT_GROUPS,
     isAuthorRecord: false,
     canImportExport: true,
-    canCalibrate: false,
-    canSync: true,
+    canCalibrate: true,
+    canScan: true,
+    canCleanup: true,
   },
   candidates: {
     label: "候选",
@@ -101,30 +106,31 @@ export const DOMAINS = {
     isAuthorRecord: true,
     canImportExport: true,
     canCalibrate: true,
-    canSync: false,
-  },
-  review: {
-    label: "回顾",
-    storeName: STORAGE_KEYS.REVIEW,
-    groupsName: STORAGE_KEYS.REVIEW_GROUPS,
-    itemKey: STORAGE_KEYS.REVIEW + "Items",
-    idField: "reviewId",
-    idKey: "sourceId",
-    defaultGroups: DEFAULT_GROUPS,
-    isAuthorRecord: false,
-    canImportExport: false,
-    canCalibrate: false,
-    canSync: false,
+    canScan: false,
+    canCleanup: true,
   },
 };
+
+// 作品型三域「校准详情」任务 kind：works 沿用历史 kind syncWorks（消息/设置键均已落库），
+// 点赞/收藏各自独立 kind，任务坞据此区分行文案与同 kind 去重。
+export const WORK_CALIBRATE_KINDS = Object.freeze({
+  works: "syncWorks",
+  favorites: "calibrateFavorites",
+  collections: "calibrateCollections",
+});
+
+export function workCalibrateKind(domain) {
+  return Object.prototype.hasOwnProperty.call(WORK_CALIBRATE_KINDS, domain)
+    ? WORK_CALIBRATE_KINDS[domain]
+    : "";
+}
 
 // 作品型三域（存储结构与 mergeWork 语义一致；作者数分页索引也只建在这三个域）
 export const WORK_RECORD_DOMAINS = ["works", "favorites", "collections"];
 // 作者档案型域：followings=账号原生关注镜像，candidates=扩展自建候选作者池
 export const AUTHOR_RECORD_DOMAINS = ["followings", "candidates"];
-// 回顾批次引用可指向的来源域（顺序即 UI 选择序）
+// 可导出域 = 自动备份范围（docs/08 §9）：五个数据域全部可导出/导入/重置，顺序即备份落盘序
 export const SOURCE_DOMAINS = ["works", "favorites", "collections", "followings", "candidates"];
-export const REVIEW_DOMAIN = "review";
 
 export function isKnownDomain(domain) {
   return Object.prototype.hasOwnProperty.call(DOMAINS, domain);

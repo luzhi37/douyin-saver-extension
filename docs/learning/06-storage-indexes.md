@@ -19,9 +19,9 @@
 数据留在 IndexedDB → 用索引定位 → 只取当前需要的一小页
 ```
 
-## 2. 六域：项目到底存了什么
+## 2. 五域：项目到底存了什么
 
-`shared/domains.js` 是六域的单一事实源。
+`shared/domains.js` 是五域的单一事实源。
 
 | 域 | 表 | 主键 | 存什么 |
 |---|---|---|---|
@@ -30,9 +30,8 @@
 | collections | `collections` | `awemeId` | 账号收藏镜像 |
 | followings | `followings` | `uid` | 账号原生关注镜像 |
 | candidates | `candidates` | `uid` | 扩展自建作者候选池 |
-| review | `review` | `reviewId` | **只存回顾批次引用**，不复制记录 |
 
-三个“作品型域”共用作品记录结构和 `mergeWork`；两个“作者域”共用作者档案结构；回顾域是特殊的引用域，后面 [10-review.md](./10-review.md) 单独讲。
+三个“作品型域”共用作品记录结构和 `mergeWork`；两个“作者域”共用作者档案结构。
 
 ## 3. 表结构：主键、索引、复合键
 
@@ -107,7 +106,7 @@ storage.clear(storeName)
 
 ### 6.2 分组
 
-- 采集/同步永远本地优先；
+- 采集/扫描永远本地优先；
 - 只有导入且文件的 `groupUpdatedAt` **严格更新**时，才接管文件分组。
 
 原因：用户在本机手动整理过分组的记录，不能被一份旧备份拽回去。
@@ -125,8 +124,8 @@ storage.clear(storeName)
 ### 7.1 两种分页
 
 ```text
-offset 分页：跳过前 1000 条，再取 1000 条
-keyset 分页：从上页最后一条的索引键之后，继续取 1000 条
+offset 分页：跳过前 2000 条，再取 2000 条
+keyset 分页：从上页最后一条的索引键之后，继续取 2000 条
 ```
 
 `offset` 在数据频繁增删时会漂移：你翻页期间前面插入 5 条，第二页可能重复 5 条。Keyset 用“上一页最后一条的键”作为开区间边界，不依赖前面有多少条。
@@ -144,7 +143,7 @@ page=0：
 
 续页：
   cursor = 上页最后一条索引键
-  limit = GRID_PAGE_SIZE（默认 1000）
+  limit = GRID_PAGE_SIZE（默认 2000）
   以上页末键为开区间边界继续读
 ```
 
@@ -207,7 +206,7 @@ page=0：
 
 | 位置 | 作用 |
 |---|---|
-| `shared/domains.js` | 六域、主键、索引、默认分组的事实源 |
+| `shared/domains.js` | 五域、主键、索引、默认分组的事实源 |
 | `background/data/storage.js` | 表结构、写事务、计数、`rev` |
 | `background/data/domain-store.js` | `mergeWork`、`mergeAndSave`、作品/作者合并 |
 | `background/data/domain-handlers.js` | 分页、随机抽样、存在性查询 |

@@ -39,13 +39,6 @@ class Groups {
   // 清空旧域 tab，快照到达后直接落正确名称/顺序/数字
   async renderGroupTabs() {
     const gen = ++this.#renderGen;
-    // 回顾域不出现组别条：不加载分组快照（管理分组按钮随组别条一并隐藏）
-    if (state.domain === config.REVIEW_DOMAIN) {
-      dom.groupTabsTrack.innerHTML = "";
-      this.#groupNames.clear();
-      this.updateBreadcrumb();
-      return;
-    }
     const pending = services.loadDomainGroups(state.domain);
     try {
       const snapshot = await pending;
@@ -206,11 +199,6 @@ class Groups {
   }
 
   async showGroupManage() {
-    // 回顾域禁用分组：不接受分组管理（组别条与入口均已隐藏，新建分组不可达）
-    if (state.domain === config.REVIEW_DOMAIN) {
-      dialog.showToast("回顾域不支持分组", "info");
-      return;
-    }
     const tmpl = document.getElementById("groupManageTemplate");
     const body = tmpl.content.cloneNode(true);
     dialog.showDialog("分组管理", body, null, null, { autoFocus: false });
@@ -365,9 +353,9 @@ class Groups {
     store.refreshGroups();
   }
 
+  // 分组切换唯一入口（tab 点击 / 键盘），清选区、关详情、回顶并写 currentGroupId，
+  // 不复制第二套切换逻辑
   #switchGroup(groupId) {
-    // 回顾域禁用分组：tab 已置 disabled，这里兜底拦截键盘/程序化触发
-    if (state.domain === config.REVIEW_DOMAIN) return;
     // 分组切换保留批量模式（批量栏与勾选框随新分组继续可用）：只清空选区与 Shift
     // 锚点（旧分组条目不在新视图）；域切换仍退出批量（AppShell.switchDomain）
     batch.resetSelection();

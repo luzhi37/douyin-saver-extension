@@ -1,7 +1,7 @@
-// ---------- AppShell（应用壳：域切换 / 全局错误态 / 弹窗关闭入口 / 回顾域重载） ----------
+// ---------- AppShell（应用壳：域切换 / 全局错误态 / 弹窗关闭入口 / 同域重载） ----------
 import { config, dom, state, services, store, appearance } from '../core.js';
-import { worksGrid, favoritesGrid, collectionsGrid, reviewWorksGrid } from '../grids/works-grid.js';
-import { followingsGrid, candidatesGrid, reviewAuthorsGrid } from '../grids/author-grid.js';
+import { worksGrid, favoritesGrid, collectionsGrid } from '../grids/works-grid.js';
+import { followingsGrid, candidatesGrid } from '../grids/author-grid.js';
 import { noteProgrammaticScroll } from '../grids/virtual-grid.js';
 import { batch } from '../data/batch.js';
 import { groups } from '../data/groups.js';
@@ -13,7 +13,11 @@ import { settings } from './settings.js';
 import { dialog } from './dialog.js';
 import { gridRegistry } from '../grids/grid-registry.js';
 
-// 七网格清单（clearActiveGrid 的 abort/attach 两轮共用）。保持模块私有，避免
+// VIEW_EXPIRED 退避重试：重试期间保留网格 DOM 与选区，耗尽后降级 saved 分页
+const VIEW_EXPIRED_MAX_RETRIES = 2;
+const VIEW_EXPIRED_BACKOFF_MS = [300, 800];
+
+// 五网格清单（clearActiveGrid 逐个 abort）。保持模块私有，避免
 // SearchBar 反向 import app-shell 形成模块环
 const ALL_GRIDS = [
   worksGrid,
@@ -21,8 +25,6 @@ const ALL_GRIDS = [
   candidatesGrid,
   favoritesGrid,
   collectionsGrid,
-  reviewWorksGrid,
-  reviewAuthorsGrid,
 ];
 
 // ---------- 应用壳：域切换 / 全局错误态 / 弹窗关闭入口 ----------
@@ -38,16 +40,12 @@ class AppShell {
     const btn = document.querySelector(`.ds-btn[data-domain="${domain}"]`);
     // 仅保留对域名字符串的防御（未知域查不到按钮）；dom 引用为静态模板元素恒存在
     if (!btn) return;
-    // 导航轨在详情打开时整轨隐藏（无布局盒）：不测量、不落 0 几何，保留可见前状态；
-    // 详情关闭后的正常切换会重测
+    // 顶栏在详情打开时隐藏（无布局盒）：不测量、不落 0 几何，保留可见前状态；
+    // 详情关闭后原几何仍有效，正常切换/resize 会重测
     if (!dom.domainSwitch.offsetWidth) return;
-    const parentRect = dom.domainSwitch.getBoundingClientRect();
-    const btnRect = btn.getBoundingClientRect();
-    // 纵向排列：滑块按 Y 位移 + 高度指示当前域
-    const top = btnRect.top - parentRect.top;
-    const height = btnRect.height;
-    dom.dsSlider.style.transform = `translateY(${top}px)`;
-    dom.dsSlider.style.height = `${height}px`;
+    // 横向排列：滑块按 X 位移 + 宽度指示当前域（offsetLeft/offsetWidth 相对 .domain-switch）
+    dom.dsSlider.style.transform = `translateX(${btn.offsetLeft}px)`;
+    dom.dsSlider.style.width = `${btn.offsetWidth}px`;
   }
 
   // 分组/域切换共用的同步清场：中止所有网格未完成的渲染/拼装（防旧骨架卡在下一帧
@@ -60,11 +58,8 @@ class AppShell {
     worksViewModel.resetCaches();
     search.resetRenderedView();
     for (const grid of ALL_GRIDS) grid.abortRender();
-    // 万级子树的同步 innerHTML="" 拆卸是大→小切组「慢一拍」的主源（整树脱离 +
-    // LayoutObject 销毁 100-300ms，GC 再补一拍）：先 O(1) 换空壳让画面立即清空，
-    // 旧子树脱离渲染树后由 registry 分批销毁，拆卸与 GC 离开点击关键路径
-    const stale = gridRegistry.replaceContainer();
-    gridRegistry.destroyDetached(stale);
+    // 同步清空共享容器：活动 DOM 被窗口容量压到几百张，清空代价与总条目数无关
+    if (dom.mainContainer) dom.mainContainer.innerHTML = "";
   }
 
   // 计数占位（三处共用：switchDomain / reloadCurrentDomain / currentGroupId 监听，见
@@ -77,7 +72,9 @@ class AppShell {
     dom.sbCount.textContent = cachedTotal != null ? "0" : "…";
   }
 
-  // 空闲分批销毁已迁到 gridRegistry.destroyDetached，域切换与 render 共用同一实现
+  // 跨域切换只落 all：分组入口（tab 点击）都在同域内走 #switchGroup；
+  // state.currentGroupId 直接落值而不走 store.set——域监听那次加载已用该组，
+  // 再发 currentGroupId 会多打一轮 page-0
   switchDomain(domain) {
     if (domain === state.domain) return;
     const previousDomain = state.domain;
@@ -108,7 +105,10 @@ class AppShell {
     document.body.dataset.domain = domain;
 
     document.querySelectorAll(".ds-btn").forEach((tab) => {
-      tab.classList.toggle("active", tab.dataset.domain === domain);
+      const active = tab.dataset.domain === domain;
+      tab.classList.toggle("active", active);
+      if (active) tab.setAttribute("aria-current", "page");
+      else tab.removeAttribute("aria-current");
     });
     this.updateDomainSlider(domain);
 
@@ -117,7 +117,7 @@ class AppShell {
     }
     store.set("domain", domain);
     state.currentGroupId = "all";
-    // 面包屑立即切到新域/全部（分组快照稍后到达时由 renderGroupTabs 再校正分组名）
+    // 面包屑立即切到新域（分组快照稍后到达时由 renderGroupTabs 再校正分组名）
     groups.updateBreadcrumb();
     // 域切换后搜索态已重置为 saved；pagingMode 必须在加载前同步（否则会沿用上个域的
     // authorCount 分页口径）
@@ -151,7 +151,8 @@ class AppShell {
     dom.errorState.classList.remove("hidden");
   }
 
-  // 回顾域批次替换后的同域强制重载（switchDomain 同值会早退，不能复用）
+  // 同域强制重载（switchDomain 同值会早退，不能复用）：排序切换 / 批量兜底 / 详情兜底
+  // 经 worksViewModel.setReloadHandler 走这里
   async reloadCurrentDomain() {
     const domain = state.domain;
     const groupId = state.currentGroupId;
@@ -166,8 +167,9 @@ class AppShell {
   }
 
   // 加载域数据的统一错误包装：捕获异常进入全局错误态（main.js 三处加载点共用）。
-  // paging 缺省按当前搜索态计算；retry 防止 VIEW_EXPIRED / 降级路径无限重载。
-  async loadDomainDataSafe({ paging = null, retry = false } = {}) {
+  // paging 缺省按当前搜索态计算；VIEW_EXPIRED 先保留网格与选区退避重试（retriesLeft 限次数），
+  // 耗尽后与 AUTHOR_VIEW_INCOMPLETE 一样降级 saved 分页；仅最终失败才进入全局错误态。
+  async loadDomainDataSafe({ paging = null, retriesLeft = VIEW_EXPIRED_MAX_RETRIES } = {}) {
     worksViewModel.syncPagingState();
     const mode = paging || state.pagingMode;
     try {
@@ -175,31 +177,43 @@ class AppShell {
       // 全部分页落定后的最终 K/N：页面级 store 事件可能在最后一页渲染前触发，
       // 详情打开期间再收口一次，避免 N 已到全量而 K 仍停在旧位次
       detail.syncNavCounter();
-      // 回顾域作者批次需要作者卡布局；其他域清掉该属性，避免 CSS 残留
-      document.body.dataset.reviewKind =
-        state.domain === config.REVIEW_DOMAIN ? state.reviewKind || "" : "";
       // 成功取到新域数据后再清旧域，失败/重试期间旧数组暂留（功能优先）
       this.#schedulePreviousDomainCleanup();
     } catch (err) {
       const code = err?.code || err?.message;
-      if (!retry && code === "VIEW_EXPIRED") {
-        // 视图被写入/淘汰/SW 重启作废：清场后按同一分页模式整轮重来一次
-        this.clearActiveGrid();
-        batch.resetSelection();
-        state.gridSlots = null;
-        state.gridPending = false;
-        state.authorViewOrder = null;
-        return this.loadDomainDataSafe({ paging: mode, retry: true });
+      if (code === "VIEW_EXPIRED" && retriesLeft > 0) {
+        const attempt = VIEW_EXPIRED_MAX_RETRIES - retriesLeft;
+        // 退避期间若用户已切域/切组或触发了新的作品域加载，本次过期重试自动放弃
+        const seqOnError = services._gridLoadSeq;
+        const domainOnError = state.domain;
+        const groupOnError = state.currentGroupId;
+        await new Promise((r) => setTimeout(r, VIEW_EXPIRED_BACKOFF_MS[attempt] || 800));
+        if (
+          services._gridLoadSeq !== seqOnError ||
+          state.domain !== domainOnError ||
+          state.currentGroupId !== groupOnError
+        ) {
+          return;
+        }
+        return this.loadDomainDataSafe({ paging: mode, retriesLeft: retriesLeft - 1 });
       }
-      if (!retry && code === "AUTHOR_VIEW_INCOMPLETE") {
-        // 历史数据未进索引：降级 saved 分页 + 本地 rank（搜索栏仍显示“作品数”），
-        // 完成态整渲一次，等价于旧行为
-        this.clearActiveGrid();
-        batch.resetSelection();
-        state.gridSlots = null;
-        state.gridPending = false;
-        state.authorViewOrder = null;
-        return this.loadDomainDataSafe({ paging: worksViewModel.fetchSavedPaging(), retry: true });
+      if (code === "AUTHOR_VIEW_INCOMPLETE" || code === "VIEW_EXPIRED") {
+        const target = worksViewModel.fetchSavedPaging();
+        if (mode && mode.sort === "saved") {
+          // saved 分页本身不依赖作者视图 token；仍报错则落入下方错误态，不循环
+          console.error("[DY] saved paging fallback also failed:", err);
+        } else {
+          // 降级 saved 才清场重来；历史未入索引不弹额外提示，重试耗尽保留一条明确说明
+          this.clearActiveGrid();
+          batch.resetSelection();
+          state.gridSlots = null;
+          state.gridPending = false;
+          state.authorViewOrder = null;
+          if (code === "VIEW_EXPIRED") {
+            dialog.showToast("作品数排序视图刷新冲突，已切换按保存时间显示", "info");
+          }
+          return this.loadDomainDataSafe({ paging: target, retriesLeft: 0 });
+        }
       }
       console.error("[DY] load domain data failed:", err);
       this.renderErrorState("数据加载失败", err.message);
@@ -224,25 +238,16 @@ class AppShell {
     sidebar.refreshScrollBands();
   }
 
-  // 探针队列的 budget / prefetchCap / maxQueue 在构造时捕获，设置保存或页面初始化
-  // 读到持久化值后统一经这里热更新（不重建队列，保留在途任务与代际状态）。
-  applyProbeLimits() {
-    for (const grid of ALL_GRIDS) grid.refreshProbeLimits();
-    sidebar.refreshProbeLimits();
-  }
-
   // 性能设置变更后的生效入口：runtimeConfig.save 已把新值回写 config。
-  // - 活动 DOM 上限变化：让活动网格按新硬上限收口；
-  // - 探针配额已捕获在队列构造参数里，逐网格 setLimits 热更新；
-  // - 其余参数下一次读取自然生效（侧栏内边距固定；主网格卡片间距是 config.CARD_GAP，
-  //   侧栏卡片间距是 config.SIDEBAR_CARD_GAP，分别由 appearance.apply 写 --dy-card-gap、
-  //   Sidebar #applyCardMetrics 写 --sb-card-gap，不在这里重落）
+  // 活动 DOM 上限变化时让活动网格按新硬上限收口；其余参数下一次读取自然生效
+  //（侧栏内边距固定；主网格卡片间距是 config.CARD_GAP，侧栏卡片间距是
+  // config.SIDEBAR_CARD_GAP，分别由 appearance.apply 写 --dy-card-gap、
+  // Sidebar #applyCardMetrics 写 --sb-card-gap，不在这里重落）
   applyGridPerformance(prevValues = {}) {
     const activeGrid = gridRegistry.forDomain();
     if (activeGrid && prevValues.gridMountMax !== config.GRID_MOUNT_MAX) {
       activeGrid.refreshMountLimits(prevValues.gridMountMax);
     }
-    this.applyProbeLimits();
   }
 
   // 弹窗关闭请求统一入口：X 按钮与 Esc 共用（见 docs/07-options-ui.md），作用于顶层弹窗。

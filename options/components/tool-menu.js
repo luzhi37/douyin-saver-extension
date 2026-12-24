@@ -1,8 +1,9 @@
 // ---------- ToolMenu（顶栏右端工具菜单） ----------
-// 2026-12-08 由左导航轨「工具」分组迁入顶栏：原三枚图标按钮（校准 / 同步 / 工具弹窗）
-// 收进菜单，触发器弹出后仍是一行图标按钮，点任一枚即收起。
-// 本类只管开合、外点关闭与 Esc 收口；三枚按钮的业务动作仍由 main.js 组合根绑定
-//（组件不反向 import sync / author-import，避免模块图新增环）。
+// 2026-12-08 由左导航轨「工具」分组迁入顶栏：原三枚图标按钮（校准 / 扫描 / 工具弹窗）
+// 收进菜单；2026-12-16 原工具弹窗的「清理」也迁入本菜单（按当前域能力置灰）。
+// 触发器弹出纵向动作菜单（浮层与顶栏下拉 .sb-scope-menu 同规格，无勾选图标，菜单项为
+// 纯图标按钮），点任一项即收起。本类只管开合、外点关闭与 Esc 收口；菜单项的业务动作仍由
+// main.js 组合根绑定（组件不反向 import sync / author-import，避免模块图新增环）。
 import { dom } from "../core.js";
 
 const HIDDEN_CLASS = "hidden";
@@ -28,8 +29,8 @@ export class ToolMenu {
     // 键盘收口（容器级：事件冒泡到 document 之前截断，不进 main.js 的全局裁决）
     // · Esc —— 菜单是本页最轻的一层，打开时必须先关菜单，不能落到「弹窗 → 详情 → 失焦」；
     //   焦点在开菜单时必然在菜单内（只有点在触发器上才会开）
-    // · ← → ↑ ↓ / Home / End —— role="menu" 的键盘契约，在可用项间循环移动焦点；
-    //   焦点还在触发器时按方向键直接进入第一枚（横向一行图标按钮，四向同义，Tab 仍按 DOM 序）
+    // · ↑ ↓ / Home / End —— role="menu" 的键盘契约，在可用项间循环移动焦点；
+    //   焦点还在触发器时按方向键直接进入第一枚（纵向菜单，Tab 仍按 DOM 序）
     this.#wrap.addEventListener("keydown", (e) => {
       if (!this.#isOpen) return;
       if (e.key === "Escape") {
@@ -42,10 +43,9 @@ export class ToolMenu {
       if (items.length === 0) return;
       const index = items.indexOf(document.activeElement);
       let next = -1;
-      if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (index + 1) % items.length;
-      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-        next = index <= 0 ? items.length - 1 : index - 1;
-      } else if (e.key === "Home") next = 0;
+      if (e.key === "ArrowDown") next = (index + 1) % items.length;
+      else if (e.key === "ArrowUp") next = index <= 0 ? items.length - 1 : index - 1;
+      else if (e.key === "Home") next = 0;
       else if (e.key === "End") next = items.length - 1;
       if (next < 0) return;
       e.preventDefault();
