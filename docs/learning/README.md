@@ -31,7 +31,7 @@
   07-tab-mode → 04-signing
 
 第六阶段  数据工具
-  09-import-export → 10-review
+  09-import-export
 
 第七阶段  收尾
   11-performance-playbook
@@ -52,17 +52,18 @@
 | [00-primer.md](./00-primer.md) | **零基础先读**：扩展四个上下文、DOM/渲染、IndexedDB、fetch/XHR、CORS、DNR、消息和 JS 语法，全部用单片机/上位机类比 |
 | [01-save-work.md](./01-save-work.md) | 一次“保存作品”如何穿过主世界、隔离世界、Service Worker、IndexedDB 和管理页；消息、合并、广播、局部更新如何配合 |
 | [02-scan-favorites.md](./02-scan-favorites.md) | 扫描点赞如何排队、暂停、取消、分块确认写、退避限流，以及为什么丢失结论只能在完整扫描终态产生 |
-| [03-virtual-grid.md](./03-virtual-grid.md) | 几千条作品如何只挂载固定数量的卡：窗口、头部/尾部占位、两段式渲染、换壳、快滚和探针队列 |
+| [03-virtual-grid.md](./03-virtual-grid.md) | 几千条作品如何只挂载固定数量的卡：窗口、头部/尾部占位、两段式渲染、增量换窗、快滚和探针队列 |
 | [04-signing.md](./04-signing.md) | 独立模式如何用 Cookie、指纹、`a_bogus`、webSign 和 DNR 直连抖音 API，以及 403 的自愈路径 |
 | [05-group-switch.md](./05-group-switch.md) | 点击分组后如何清场、只取 page 0、用索引续页，以及为什么万级数据切组不卡 |
 | [06-storage-indexes.md](./06-storage-indexes.md) | IndexedDB 表/复合索引、keyset 分页、三个时间戳、合并规则、计数表、作者数视图与缓存失效 |
 | [07-tab-mode.md](./07-tab-mode.md) | 主世界/隔离世界、fetch/XHR hook、签名捕获、请求桥、按钮注入与 Tab 模式失败模式 |
 | [08-task-system.md](./08-task-system.md) | 任务队列、状态机、Port 寿命、暂停/取消安全点、RequestGate、批次休息、限流与分块写 |
 | [09-import-export.md](./09-import-export.md) | 64MiB 消息上限下的导出会话、8Mi 分块、16Mi 导入阈值、schema v2、分组对账与合并 |
-| [10-review.md](./10-review.md) | 回顾域只存引用、hydration、部分 Fisher-Yates 抽样、`reviewSeen` 去重窗口与批次 replace/append |
 | [11-performance-playbook.md](./11-performance-playbook.md) | 把全项目的优化按“少做/晚做/分批/复用/可中断”归类，并讲清收益、代价和测量方法 |
-| [12-ui-shell.md](./12-ui-shell.md) | 管理页组合根、store、视图模型、七网格、侧栏/详情两套导航、批量选区与图片槽位 |
+| [12-ui-shell.md](./12-ui-shell.md) | 管理页组合根、store、视图模型、五网格、侧栏/详情两套导航、批量选区与图片槽位 |
 | [13-glossary.md](./13-glossary.md) | 读代码卡住的术语：扩展、DOM、IndexedDB、网络、任务、项目专有词，一处查完 |
+
+编号 10 空缺，后续笔记不回填。
 
 ## 按问题查
 
@@ -77,14 +78,13 @@
 | fetch 和 XHR 有什么区别、为什么 hook 两个 | `00` 的网络一节 → `07-tab-mode` |
 | DNR 规则是什么、为什么能伪装同源 | `00` 的 DNR 一节 → `04-signing` |
 | 导入导出为什么分块、怎么对账 | `09-import-export` |
-| 回顾域怎么随机、怎么避免重复 | `10-review` |
 | 侧栏/详情/批量为什么这样设计 | `12-ui-shell` |
 | 读代码遇到不认识的词 | `13-glossary` |
 | 项目里到底有哪些优化 | `11-performance-playbook` |
 
 ## 覆盖边界
 
-- **已覆盖**：Web 扩展基础、保存链路、扫描/任务、虚拟网格、切组、IndexedDB/索引/合并、Tab 模式、独立模式签名、导入导出、回顾、管理页 UI、性能优化总览、术语速查。
+- **已覆盖**：Web 扩展基础、保存链路、扫描/任务、虚拟网格、切组、IndexedDB/索引/合并、Tab 模式、独立模式签名、导入导出、管理页 UI、性能优化总览、术语速查。
 - **不单独成篇**：HTTP/CORS 的完整协议课、Chrome 扩展 API 全表、每个抖音端点的逐字段说明、具体性能基准数字。
 - **不追求覆盖每一行代码**：这里只写“按一条链路能学会”的部分；完整字段表、消息表、常量表在 `docs/01-09`，不要搬进来。
 
@@ -100,8 +100,7 @@
 6. 任务为什么单车道、为什么要批次休息、暂停为什么只能在安全点？
 7. fetch/XHR、Tab/独立模式、DNR、签名之间的分工是什么？
 8. 导入导出为什么必须分块，合并时 `savedAt`/`updatedAt`/`groupUpdatedAt` 谁优先？
-9. 回顾域为什么只存引用，随机抽样如何避免重复？
-10. 一个性能问题应该先测什么、再看哪段代码？
+9. 一个性能问题应该先测什么、再看哪段代码？
 
 不能保证“一遍就记住”，但按路线读、对着源码看、跑一遍验证，能把“看懂片段”变成“能解释系统”。
 

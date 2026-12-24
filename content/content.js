@@ -156,7 +156,7 @@
           WebkitBackdropFilter: "blur(20px) saturate(1.2)",
           color: "#fff",
           padding: "12px 16px",
-          borderRadius: "12px",
+          borderRadius: "8px",
           border: "1px solid rgba(255,255,255,0.14)",
           boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
           fontSize: "14px",
@@ -177,7 +177,7 @@
           width: "9px",
           height: "9px",
           marginTop: "5px",
-          borderRadius: "50%",
+          borderRadius: "8px",
           background: TOAST_TYPES.info,
         });
         const text = document.createElement("span");
@@ -358,6 +358,50 @@
     }
   }
   const recordStatus = new RecordStatus();
+
+  // ---------- GuardPusher ----------
+  // 页面材料就绪主动推送（inject → content → background）：打开抖音标签页后自动刷新
+  // 四项签名材料。发送失败静默——设置页「刷新全部」仍是兜底入口。
+  class GuardPusher {
+    constructor() {
+      document.addEventListener("DY_CAPTURE_FAVORITE_GUARD_PUSH", (e) => this.#onPush(e));
+    }
+
+    #onPush(e) {
+      const payload = e.detail;
+      if (!payload?.signKey) return;
+      try {
+        chrome.runtime
+          .sendMessage({ type: "PUSH_FAVORITE_GUARD", payload })
+          .catch((err) => console.warn("[DY] push favorite guard failed:", err));
+      } catch (err) {
+        console.warn("[DY] push favorite guard failed:", err);
+      }
+    }
+  }
+  const guardPusher = new GuardPusher();
+
+  // ---------- MsTokenPusher ----------
+  // 页面请求 query 里的 msToken 旁路推送（inject → content → background）：
+  // 不依赖 bytedance.com Cookie 读取权限，打开抖音页即可把当前会话的真 token 落库。
+  class MsTokenPusher {
+    constructor() {
+      document.addEventListener("DY_CAPTURE_MSTOKEN_PUSH", (e) => this.#onPush(e));
+    }
+
+    #onPush(e) {
+      const token = e.detail?.token;
+      if (!token) return;
+      try {
+        chrome.runtime
+          .sendMessage({ type: "PUSH_MSTOKEN", token })
+          .catch((err) => console.warn("[DY] push msToken failed:", err));
+      } catch (err) {
+        console.warn("[DY] push msToken failed:", err);
+      }
+    }
+  }
+  const msTokenPusher = new MsTokenPusher();
 
   // ---------- ContentBridge ----------
   // 请求-响应桥（tools 移植）：background 消息 → inject 事件，结果回传。

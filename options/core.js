@@ -6,34 +6,35 @@
 import { sortSavedAtDesc, mergeSavedAtDesc, mergeSavedAtDescFast, authorKeyOf } from "../shared/author-sort.js";
 import { RUNTIME_DEFAULTS, migrateLegacyRuntimeConfig } from "../shared/runtime-defaults.js";
 import {
-  REVIEW_DEFAULT_COUNT,
-  REVIEW_MAX_COUNT,
-  REVIEW_MAX_EXCLUDE,
   IMPORT_TRANSFER_THRESHOLD,
   IMPORT_TRANSFER_CHUNK,
+  GRID_MOUNT_MAX_LIMIT,
+  GRID_FIRST_PAGE_SIZE_LIMIT,
 } from "../shared/limits.js";
 import { URL_BASE, URL_USER_SELF, TAB_QUERY } from "../shared/douyin-urls.js";
-import { DOMAINS, WORK_RECORD_DOMAINS, AUTHOR_RECORD_DOMAINS, SOURCE_DOMAINS, REVIEW_DOMAIN, isKnownDomain, isWorkDomain, isAuthorDomain } from "../shared/domains.js";
-import { EagerLoadScheduler } from "./data/eager-load-scheduler.js";
+import { DOMAINS, WORK_RECORD_DOMAINS, AUTHOR_RECORD_DOMAINS, isKnownDomain, isWorkDomain, isAuthorDomain } from "../shared/domains.js";
+
+// 页面隐藏期分页续拉间隔：保持全量拉取契约但限速推进（不 while(hidden) 死等可见导致 await 挂死）
+const HIDDEN_PAGE_INTERVAL_MS = 2000;
 
 // ---------- config ----------
 export const config = {
   // 结构断言开关（?ddm_debug=1）：P0-1 归并唯一性等开发期检查；生产不打开
   DEBUG_GRID_ASSERT: typeof location !== "undefined" && new URLSearchParams(location.search).has("ddm_debug"),
 
-  // 视频重试（设置「媒体」可改）
-  VIDEO_RETRY_DELAYS: [...RUNTIME_DEFAULTS.videoRetryDelays],
-  VIDEO_RETRY_MAX: RUNTIME_DEFAULTS.videoRetryMax,
-  VIDEO_RETRY_FALLBACK_DELAY: RUNTIME_DEFAULTS.videoRetryFallbackDelay,
+  // 视频重试与兜底超时（固定内部值，2026-12-11 移出设置，不再走 runtimeConfig）
+  VIDEO_RETRY_DELAYS: [200, 400, 600],
+  VIDEO_RETRY_MAX: 3,
+  VIDEO_RETRY_FALLBACK_DELAY: 1000,
+  VIDEO_FALLBACK_TIMEOUT: 5000,
 
-  // 媒体熔断：窗口内失败密集超阈值时暂停媒体重试（网络异常降级）
-  MEDIA_FAIL_WINDOW: RUNTIME_DEFAULTS.mediaFailWindow,
-  MEDIA_FAIL_MAX: RUNTIME_DEFAULTS.mediaFailMax,
-  MEDIA_BREAK_COOLDOWN: RUNTIME_DEFAULTS.mediaBreakCooldown,
+  // 媒体熔断（固定内部值，2026-12-11 移出设置）
+  MEDIA_FAIL_WINDOW: 5000,
+  MEDIA_FAIL_MAX: 10,
+  MEDIA_BREAK_COOLDOWN: 15000,
 
-  // 超时
+  // 下载重试间隔
   FETCH_RETRY_DELAY: RUNTIME_DEFAULTS.fetchRetryDelay,
-  VIDEO_FALLBACK_TIMEOUT: RUNTIME_DEFAULTS.videoFallbackTimeout,
 
   // UI 延迟（固定内部值，2026-12-03 移出设置）
   HOVER_PREVIEW_DELAY: 200,
@@ -43,7 +44,7 @@ export const config = {
   // 滚动条槽宽）与收起(0)，无连续宽度、无容差带。卡宽由设置
   //「外观 → 侧边栏卡片 → 卡片尺寸」独立决定（appearance.sidebarCardSize，启动/保存时覆盖
   // 本键），不随主网格实际落笔卡宽浮动（2026-12-04 解耦）。N 从 1 起因可用宽度上限
-  // 决定（展开默认列数见 config.SIDEBAR_DEFAULT_COLS，设置「侧边栏」可改）；
+  // 决定（展开默认列数见 config.SIDEBAR_DEFAULT_COLS，设置「外观 → 侧边栏卡片」可改）；
   // 可用上限只约束面板最大宽度——保证主网格至少保留两列最小卡宽（见 SidebarWidth
   // #stopList），不参与侧栏卡宽求解；全部档位放不下（非拖拽路径）被动收起归 0，窗口
   // 回宽自动恢复。
@@ -57,18 +58,17 @@ export const config = {
   // 侧边作品栏的列轨，与主网格 CARD_SIZE_FALLBACK 完全独立，由 appearance.apply 覆盖
   SIDEBAR_CARD_SIZE: 220,
   SIDEBAR_SCROLL_THRESHOLD: RUNTIME_DEFAULTS.sidebarScrollThreshold,
-  SIDEBAR_FILL_THRESHOLD: RUNTIME_DEFAULTS.sidebarFillThreshold,
-  SIDEBAR_IMG_PER_FRAME: RUNTIME_DEFAULTS.sidebarImgPerFrame,
-  // 侧栏 DOM 头部裁剪：保留上限、单次最多摘除数、上滚重建页大小与触发阈值。
+  // 侧栏探针配额、首屏填充与 DOM 头部裁剪/重建（固定内部值，2026-12-11 移出设置）：
   // KEEP_ITEMS=0 关闭裁剪；上滚重建重新查 presence 后 prepend。
-  SIDEBAR_KEEP_ITEMS: RUNTIME_DEFAULTS.sidebarKeepItems,
-  SIDEBAR_PRUNE_BATCH: RUNTIME_DEFAULTS.sidebarPruneBatch,
-  SIDEBAR_REBUILD_PAGE: RUNTIME_DEFAULTS.sidebarRebuildPage,
-  SIDEBAR_REBUILD_THRESHOLD: RUNTIME_DEFAULTS.sidebarRebuildThreshold,
-  SIDEBAR_REBUILD_GUARD_MS: RUNTIME_DEFAULTS.sidebarRebuildGuardMs,
-  // 侧栏封面失败重试间隔（毫秒）：探针失败先等一拍再换次选/原 URL，避开瞬时 CDN 抖动；
-  // 只重试一次，避免失效 URL 反复占用探针队列
-  SIDEBAR_COVER_RETRY_DELAY: RUNTIME_DEFAULTS.sidebarCoverRetryDelay,
+  SIDEBAR_FILL_THRESHOLD: 50,
+  SIDEBAR_IMG_PER_FRAME: 6,
+  SIDEBAR_KEEP_ITEMS: 300,
+  SIDEBAR_REBUILD_PAGE: 20,
+  SIDEBAR_REBUILD_THRESHOLD: 120,
+  SIDEBAR_REBUILD_GUARD_MS: 300,
+  // 侧栏封面失败重试间隔（毫秒，固定内部值，2026-12-11 移出设置）：探针失败先等一拍
+  // 再换次选/原 URL，避开瞬时 CDN 抖动；只重试一次，避免失效 URL 反复占用探针队列
+  SIDEBAR_COVER_RETRY_DELAY: 300,
   // 拖拽判定阈值：固定内部值（2026-12-03 移出设置，不再走 runtimeConfig）
   SIDEBAR_DRAG_THRESHOLD: 4,
   SIDEBAR_DEFAULT_COLS: RUNTIME_DEFAULTS.sidebarDefaultCols,
@@ -103,86 +103,50 @@ export const config = {
   DOWNLOAD_CONCURRENCY: RUNTIME_DEFAULTS.downloadConcurrency,
   DOWNLOAD_CONCURRENCY_MIN: 1,
 
-  // 分块渲染（设置「网格 → 渲染预算」可改；只校验下限，不设人为上限）
-  RENDER_CHUNK_SIZE: RUNTIME_DEFAULTS.renderChunkSize,
-  RENDER_BUILD_BUDGET_MS: RUNTIME_DEFAULTS.renderBuildBudgetMs,
-  // render 换壳：活动槽位超过阈值时用 O(1) replaceWith 换空壳，旧树空闲销毁；
-  // 小列表/空态保留同步 innerHTML，避免为清空也制造额外容器
-  RENDER_SHELL_SWAP_MIN: RUNTIME_DEFAULTS.renderShellSwapMin,
+  // 分块渲染与填充 drain 共用的分块大小/帧预算（固定内部值，2026-12-11 移出设置）
+  CHUNK_SIZE: 50,
+  FRAME_BUDGET_MS: 8,
   // 填充带（预填圈）：带键骨架进入滚动口+N 即触发填充。N 以“屏”为单位保存
   //（APPEARANCE_SPEC.observerRootMarginScreens），运行时按主网格视口高度换算为 px；
   // 默认 1.8 屏 ≈ 4 行——给结构填充后的封面探针留网络提前量（正常滚速下封面在入画前
-  // 已提交）。换算后的像素值须 < OBSERVE_CHUNK_SIZE 的单圈行距——哨兵链的观察前沿要
-  // 永远盖得住填充带。当前值经「网格 → 滚动缓冲」可改（正数屏，允许小数）
+  // 已提交）。当前值经「性能 → 滚动缓冲」可改（正数屏，允许小数）
   OBSERVER_ROOT_MARGIN_SCREENS: 1.8,
   OBSERVER_ROOT_MARGIN: "1600px", // 运行时由 OBSERVER_ROOT_MARGIN_SCREENS 派生，勿手改
-  OBSERVE_CHUNK_SIZE: RUNTIME_DEFAULTS.observeChunkSize,
-  FILL_FRAME_BUDGET_MS: RUNTIME_DEFAULTS.fillFrameBudgetMs,
-  // 卸载带：完整卡滚出滚动口+N 降级回骨架。N 以“屏”保存，运行时换算 px；与填充圈
-  // 默认保持约 0.9 屏滞回间隙——振幅超过间隙的往返滚动才会触发同一批卡反复填/降级
-  //（发生在屏外、探针走 HTTP 缓存，单次成本毫秒级），勿把两圈调到重合；任何闲置预热
-  // 范围必须 ⊆ 卸载圈（圈外卡填完会被 unload IO 立即降级，fill→demote 对冲空转）。
-  // 当前值经「网格 → 滚动缓冲」可改（正数屏，允许小数；建议仍保持 卸载 > 预载）
+  // 卸载带（只作用于侧边作品栏）：侧栏卡片滚出滚动口+N 降级回空白态。N 以“屏”保存，
+  // 运行时换算 px；与侧栏填充圈保持约 0.9 屏滞回间隙——振幅超过间隙的往返滚动才会
+  // 触发同一批卡反复填/降级，勿把两圈调到重合。主网格不卸载：窗口外的卡随窗口换窗
+  // 整体摘除，窗口内（上下各 5 屏余量）保持已填充。
+  // 当前值经「性能 → 滚动缓冲」可改（正数屏，允许小数；建议仍保持 卸载 > 预载）
   UNLOAD_ROOT_MARGIN_SCREENS: 2.7,
   UNLOAD_ROOT_MARGIN: "2400px", // 运行时由 UNLOAD_ROOT_MARGIN_SCREENS 派生，勿手改
-  FAST_SCROLL_THRESHOLD: 300, // 快滚判定固定内部值，2026-12-03 移出设置
-  // 预铺槽位上限 + 接近底部扩容阈值（剩余空间 < N 屏时倍增扩容）：
-  // 首帧预铺目标由此限制，实际活 DOM 规模仍由 GRID_MOUNT_MAX 硬封顶——切组拆卸、
-  // 布局、绘制的 O(N) 成本全部以 N=已挂载数为分母。
-  // 默认值来自 shared/runtime-defaults.js；设置「网格 → 挂载」可改（正整数，
-  // 不设上下限；实际首铺数仍受 GRID_MOUNT_MAX 封顶）
-  GRID_PREMOUNT_CAP: RUNTIME_DEFAULTS.gridPremountCap,
-  // 筛选态（封闭视图）预铺上限：筛选视图全量已知、无「未来分页」占位需求，且每次
-  // 筛选切换都全量拆建——预铺数直接决定切换的 DOM 成本；滚近底部由键控扩容
-  // （#extendIfNeeded 键控分支）倍增补齐真实键卡。上限不得超过活动 DOM 硬上限；
-  // 设置「网格 → 挂载」可改，运行时按 min(GRID_MOUNT_MAX, 配置值) 生效
-  GRID_PREMOUNT_CAP_FILTER: RUNTIME_DEFAULTS.gridPremountCapFilter,
-  // 活动 DOM 硬上限（预铺与自动翻页追加共用）：改一次卡宽要对每张已挂载卡重排其内部
+  // 快滚判定固定内部值，2026-12-03 移出设置
+  FAST_SCROLL_THRESHOLD: 300,
+  // 首帧预铺与后续滚动都受当前窗口容量约束（GRID_MOUNT_MAX 只作硬封顶）——切组
+  // 拆卸、布局、绘制的 O(N) 成本全部以 N=已挂载数为分母。筛选态（封闭视图）与常规
+  // 统一按窗口容量，不再单独降档：筛选切换本身就是全量拆建，预铺数直接决定 DOM
+  // 成本；滚近未挂载条目时由窗口重挂按视口位置铺卡。
+  // 活动 DOM 硬上限（窗口容量的封顶；预铺与自动翻页追加共用）：改一次卡宽要对每张已挂载卡重排其内部
   // 子树，实测约 60µs/张——2000 张时折叠侧栏 = 120ms+，600 张约 20ms。自动翻页把
-  // 整域条目全挂进 DOM 是卡顿根因（数据仍在 #viewItems/#itemMap，滚近键控扩容铺卡）。
-  // 设置「网格 → 挂载」可改（正整数，不设上下限）；首屏/续页页大小由
-  // runtimeConfig.gridFirstPageSize / gridPageSize 独立控制，不再跟随本值。
+  // 整域条目全挂进 DOM 是卡顿根因（数据仍在 #viewItems/#itemMap，滚近由窗口重挂铺卡）。
+  // 设置「性能 → 加载」可在 [1, GRID_MOUNT_MAX_LIMIT] 内配置；首屏页大小由
+  // runtimeConfig.gridFirstPageSize 独立控制，不再跟随本值。
   GRID_MOUNT_MAX: RUNTIME_DEFAULTS.gridMountMax,
-  GRID_EXTEND_THRESHOLD: RUNTIME_DEFAULTS.gridExtendThreshold,
-  // 扩容单步新增槽位上限：深域（十万级 totalSlots）倍增到后段时单步会是数千上万张
-  // 占位卡克隆 + 整容器布局的长任务——超出部分留待后续滚动 rAF 继续扩，小槽位段
-  // 倍增语义不变（2S < S+步长时仍按倍增）。设置「网格 → 挂载」可改
-  //（正整数，不设上下限；实际仍受活动窗口上限与已加载条数截断）
-  GRID_EXTEND_STEP: RUNTIME_DEFAULTS.gridExtendStep,
-  // 远跳追赶单步上限：拖拽把视口丢进尾部占位区（封闭视图）后，按视口带区直铺追赶的
-  // 单步新增槽位上限——大 M 下每次容器追加都是全网格重排（实测 2 万卡单次追加约
-  // 130ms、4 万卡可达 1s），单步封顶防长冻结，未覆盖视口时下一帧续铺
-  GRID_EXTEND_JUMP_STEP: RUNTIME_DEFAULTS.gridExtendJumpStep,
-  // 活动窗口上下对称余量（按视口行数的倍数）；值越小重挂越频繁，越大活动 DOM 越多
-  GRID_WINDOW_SCREENS: RUNTIME_DEFAULTS.gridWindowScreens,
-  // 停稳降级分帧预算：快滚期冻结的降级在停稳后成批积压（沿途数千张），一次性执行
-  // 是数百毫秒单任务——按帧预算分帧执行且让位于填充队列
-  DEMOTE_FRAME_BUDGET_MS: RUNTIME_DEFAULTS.demoteFrameBudgetMs,
+  // 活动窗口上下对称余量（按视口行数的倍数；固定内部值）
+  GRID_WINDOW_SCREENS: 5,
   // 网格媒体探针每帧派发配额（works 封面 + 作者域头像；sidebar 窄列沿用
   // SIDEBAR_IMG_PER_FRAME）。滚入新带时数十张探针按 6/帧要摊十几帧——提到 10
   // 缩短起跑排队；派发只是 new Image()，实际网络并发由浏览器按 host 连接数自限
-  GRID_IMG_PER_FRAME: RUNTIME_DEFAULTS.gridImgPerFrame,
+  GRID_IMG_PER_FRAME: 10,
   // 预取带封面探针的在途并发上限（可见优先调度的配套，见 probe-queue）：填充圈
   // （OBSERVER_ROOT_MARGIN 默认 1.8 屏，900px 视口约 1600px）内有约 4 行屏外卡，一次性派发曾把同 host 的 6 条
   // 连接占满，屏内封面排在其后要空等十几秒（2Mbps 实测 6 张 note 原图封面 >30s）。
   // 2 条刚好让 CDN 连接保持热态，又不与可见封面抢连接
-  PROBE_PREFETCH_INFLIGHT: RUNTIME_DEFAULTS.probePrefetchInflight,
+  PROBE_PREFETCH_INFLIGHT: 2,
   // 探针队列积压上限：超过后从队首丢弃最旧任务（多半是已滚出/复用的预取项）
-  PROBE_MAX_QUEUE: RUNTIME_DEFAULTS.probeMaxQueue,
+  PROBE_MAX_QUEUE: 400,
   // 程序化 scrollTop 回写的保护窗：窗口内落到同值的 scroll 事件不算用户快滚
   // 固定内部值，2026-12-03 移出设置
   PROGRAMMATIC_SCROLL_WINDOW_MS: 150,
-
-  // 全量加载分帧调度（P0）：打开即全量是产品约束，这里只优化尾载让出时机。
-  // 设置「网格 → 加载调度」可改；关闭时行为与改造前完全一致。
-  EAGER_LOAD_SCHEDULER: RUNTIME_DEFAULTS.eagerLoadScheduler,
-  EAGER_LOAD_DEEP_REST_EVERY: RUNTIME_DEFAULTS.eagerLoadDeepRestEvery,
-  EAGER_LOAD_DEEP_REST_TIMEOUT_MS: RUNTIME_DEFAULTS.eagerLoadDeepRestTimeoutMs,
-  EAGER_LOAD_PAGE_BUDGET_MS: RUNTIME_DEFAULTS.eagerLoadPageBudgetMs,
-  // authorCount 加载期免归并（P1）：加载期 state 只追加、收尾一次排序。
-  AUTHOR_COUNT_DEFER_MERGE: RUNTIME_DEFAULTS.authorCountDeferMerge,
-  // 收尾归并树：按页块两两归并、逐层让出（需先开启免归并）。
-  AUTHOR_MERGE_TREE: RUNTIME_DEFAULTS.authorMergeTree,
 
   // 分组/存储
   TAB_SCROLL_THRESHOLD: 2,
@@ -193,11 +157,6 @@ export const config = {
   // 分条发送，background 缓冲拼回后走既有 import()（值与 background CONFIG 同源于 shared/limits.js）
   IMPORT_TRANSFER_THRESHOLD,
   IMPORT_TRANSFER_CHUNK,
-
-  // 随机回顾（真实回顾域）：本轮数量可自定义（1–500），批次引用最多 500 条
-  RANDOM_REVIEW_DEFAULT_COUNT: REVIEW_DEFAULT_COUNT,
-  RANDOM_REVIEW_MAX_COUNT: REVIEW_MAX_COUNT,
-  RANDOM_REVIEW_MAX_EXCLUDE: REVIEW_MAX_EXCLUDE,
 
   // URL
   URL_BASE,
@@ -210,8 +169,6 @@ export const config = {
   // 记录；作者档案型两域（followings 原生关注镜像 / candidates 扩展自建候选池）同构 6 字段记录
   WORK_RECORD_DOMAINS,
   AUTHOR_RECORD_DOMAINS,
-  REVIEW_DOMAIN,
-  SOURCE_DOMAINS,
   DOMAINS_META: DOMAINS,
 
   // 正则
@@ -272,35 +229,40 @@ export const dom = {
   dialogFooter: document.querySelector("#dialogFooter"),
   dialogClose: document.querySelector("#dialogClose"),
   fileInput: document.querySelector("#fileInput"),
-  btnReviewRandom: document.querySelector("#btnReviewRandom"),
-  btnReviewAppend: document.querySelector("#btnReviewAppend"),
   taskDock: document.querySelector("#taskDock"),
   taskDockTitle: document.querySelector("#taskDockTitle"),
-  taskDockStatus: document.querySelector("#taskDockStatus"),
   taskDockPips: document.querySelector("#taskDockPips"),
   taskDockToggle: document.querySelector("#taskDockToggle"),
   taskDockBody: document.querySelector("#taskDockBody"),
   btnTaskDock: document.querySelector("#btnTaskDock"),
-  railTaskBadge: document.querySelector("#railTaskBadge"),
+  // 丢库提醒浮层（backup-notice.js）：文案 + 「导入备份」/「已处理」两钮
+  backupNotice: document.querySelector("#backupNotice"),
+  backupNoticeText: document.querySelector("#backupNoticeText"),
+  backupNoticeImportBtn: document.querySelector("#backupNoticeImportBtn"),
+  backupNoticeDismissBtn: document.querySelector("#backupNoticeDismissBtn"),
+  taskBadge: document.querySelector("#taskBadge"),
   btnBatch: document.querySelector("#btnBatch"),
   btnGroupManage: document.querySelector("#btnGroupManage"),
   mainGrid: document.querySelector("#mainGrid"),
   errorState: document.querySelector("#errorState"),
   btnRetry: document.querySelector("#btnRetry"),
   btnAuthorImport: document.querySelector("#btnAuthorImport"),
-  // 顶栏工具菜单（2026-12-08 自左导航轨迁入）：触发器 + 弹出面板 + 面板内两枚域动作
+  // 顶栏工具菜单：触发器 + 弹出面板 + 面板内三枚域动作
   toolMenu: document.querySelector("#toolMenu"),
   btnToolMenu: document.querySelector("#btnToolMenu"),
   toolMenuPanel: document.querySelector("#toolMenuPanel"),
   btnToolCalibrate: document.querySelector("#btnToolCalibrate"),
   btnToolSync: document.querySelector("#btnToolSync"),
+  btnToolCleanup: document.querySelector("#btnToolCleanup"),
   btnSettings: document.querySelector("#btnSettings"),
   sidebar: document.querySelector("#sidebar"),
   sidebarBody: document.querySelector("#sidebarBody"),
   sidebarWorksGrid: document.querySelector("#sidebarWorksGrid"),
   sidebarAuthorName: document.querySelector("#sidebarAuthorName"),
   sidebarAuthorStatus: document.querySelector("#sidebarAuthorStatus"),
-  sidebarAuthorSub: document.querySelector("#sidebarAuthorSub"),
+  sidebarAuthorCalibrate: document.querySelector("#sidebarAuthorCalibrate"),
+  sidebarAuthorSubMeta: document.querySelector("#sidebarAuthorSubMeta"),
+  sidebarAuthorGroups: document.querySelector("#sidebarAuthorGroups"),
   sidebarAuthorToggleCandidate: document.querySelector("#sidebarAuthorToggleCandidate"),
   sidebarAuthorImportWorks: document.querySelector("#sidebarAuthorImportWorks"),
   sidebarAuthorClose: document.querySelector("#sidebarAuthorClose"),
@@ -308,8 +270,6 @@ export const dom = {
   sidebarEndNotice: document.querySelector("#sidebarEndNotice"),
   sidebarResizeHandle: document.querySelector("#sidebarResizeHandle"),
   sidebarWorkTemplate: document.querySelector("#sidebarWorkTemplate"),
-  batchSaveToWorks: document.querySelector("#btnBatchSaveToWorks"),
-  batchSaveToCandidates: document.querySelector("#btnBatchSaveToCandidates"),
   batchDownload: document.querySelector("#btnBatchDownload"),
   batchCount: document.querySelector("#batchCount"),
   batchTotal: document.querySelector("#batchTotal"),
@@ -320,8 +280,6 @@ export const dom = {
   sbType: document.querySelector("#sbType"),
   sbFollowFilters: document.querySelector("#sbFollowFilters"),
   sbFollowSort: document.querySelector("#sbFollowSort"),
-  sbReviewSource: document.querySelector("#sbReviewSource"),
-  sbReviewCount: document.querySelector("#sbReviewCount"),
   btnClearInBar: document.querySelector("#btnClearInBar"),
   btnSearchGo: document.querySelector("#btnSearchGo"),
   // 全局 Toast 容器（顶部居中堆叠；Dialog.showToast 按条创建）
@@ -354,7 +312,7 @@ export const state = {
   // 短操作弹窗锁：为 true 时禁止点击 X 关闭，待操作完成才解锁
   preventDialogClose: false,
   // 渐进加载的一次性预铺额度 { domain, groupId, total }：首页渲染时消费（renderCards
-  // 读取后即清），按 total 建立滚动总高、首屏预铺至 premountCap 上限，余页经 fillSlots
+  // 读取后即清），按 total 建立滚动总高、首屏预铺至当前窗口容量，余页经 fillSlots
   // 以键前缀自锚定回填
   gridSlots: null,
   // 当前域+分组的后台权威总量（作品型三域 = GET_* page:0 的 total；作者域 = 单发全量
@@ -371,11 +329,6 @@ export const state = {
   // #applyStoreUpserts）必须手动自增，否则缓存读到脏视图
   //（红线见 docs/07-options-ui.md「视图缓存」）
   dataVersion: 0,
-  // 回顾域是真实域：state.review 为回源 hydration 后的当前批次，reviewSourceDomain/kind
-  // 记录批次来源与卡片类型（works/authors），用于动态选择搜索视图与网格实例
-  review: [],
-  reviewSourceDomain: null,
-  reviewKind: "works",
   // 作品型三域的分页模式（由 SearchBar.syncPagingState 写入）：saved 走现有 keyset
   // 分页；authorCount 走 background 作者视图游标。ascending 仅 saved 升序使用
   pagingMode: { sort: "saved", direction: "desc", ascending: false },
@@ -383,14 +336,30 @@ export const state = {
   // 作者计数（page0 authorMeta），用于本地 fallback rank；complete 标记所有作者视图页
   // 已加载完（只有此时才允许本地摘卡而不整域重载）。写入/切域/切组即失效
   authorViewOrder: null,
-  // authorCount 加载期延迟归并（P1）：pending 只在加载代际内有效，收尾 flush 一次排序。
-  authorPending: null,
-  authorStatePending: false,
+  // 自动备份最近一次状态快照（background 的 BACKUP_STATE 广播 / BACKUP_GET_STATE 应答）：
+  // 设置页「备份状态」行与丢库提醒浮层共用；未收到前为 null
+  backup: null,
 };
 
 // ---------- store ----------
+// 同帧可合并派发的事件名白名单：监听方只读「最新状态」或纯重算（无参/幂等），
+// 同一帧内多次 notify 只跑一次即可。携带增量载荷的事件（work-record-appended、
+// author-records-removed、work-removed-locally、grid-total）逐次都要送达，禁止并入。
+const COALESCE_NOTIFY_EVENTS = new Set([
+  "domain",
+  "groups",
+  "detail-closed",
+  "grid-order-changed",
+  "currentGroupId",
+  "batchMode",
+  "grid-load-idle",
+  "grid-layout-changed",
+]);
+
 export const store = {
   _listeners: new Map(),
+  _pending: new Map(),
+  _pendingRaf: 0,
 
   on(event, fn) {
     if (!this._listeners.has(event)) this._listeners.set(event, new Set());
@@ -400,112 +369,26 @@ export const store = {
   notify(event, ...args) {
     const fns = this._listeners.get(event);
     if (!fns) return;
-    requestAnimationFrame(() => {
-      fns.forEach((fn) => fn(...args));
-    });
-  },
-
-  // ---------- P1 authorCount 延迟归并状态 ----------
-  clearAuthorPending() {
-    state.authorPending = null;
-    state.authorStatePending = false;
-  },
-
-  async beginAuthorLoad({ loadSeq, domain, groupId, direction, baseItems = null }) {
-    this.clearAuthorPending();
-    state.authorPending = {
-      loadSeq,
-      domain,
-      groupId,
-      direction,
-      count: 0,
-      // 归并树的分块已排序 run：page0 为已排序 domainItems 的副本（不能与 state 数组同引用，
-      // 后续 defer 追加会原地 push 到 state，若共用会把新页重复计入 page0 run）。
-      runs:
-        config.AUTHOR_MERGE_TREE && Array.isArray(baseItems)
-          ? [baseItems.slice()]
-          : null,
-    };
-  },
-
-  // 加载收尾：state[domain] 在加载期只保证集合完整、不保证 savedAt 序；
-  // 这里一次排序恢复域数组不变量。必须早于 grid-load-idle。
-  async flushAuthorPendingPages({ loadSeq = null, reason = "manual" } = {}) {
-    const pending = state.authorPending;
-    if (!pending) return false;
-    // 代际校验必须先于 count 判断：旧 load 的 finally 不能清掉新 load 的 count=0 pending。
-    if (loadSeq != null && pending.loadSeq !== loadSeq) return false;
-    if (pending.count === 0) {
-      this.clearAuthorPending();
-      return false;
+    if (!COALESCE_NOTIFY_EVENTS.has(event)) {
+      requestAnimationFrame(() => {
+        fns.forEach((fn) => fn(...args));
+      });
+      return;
     }
-    if (pending.domain !== state.domain || pending.groupId !== state.currentGroupId) {
-      // 旧域/旧组残留不排序新视图；保留标记，等新 load 的 page0 store.set 替换。
-      console.warn("[DDM] author pending domain/group mismatch; leave for next load");
-      return false;
-    }
-    // 归并树：按页块两两归并、每对让出一次主线程；runs 失效（中途删除/兜底路径）
-    // 则回退一次全量排序——两条路径的最终 savedAt 序完全一致。
-    let merged;
-    if (
-      config.AUTHOR_MERGE_TREE &&
-      Array.isArray(pending.runs) &&
-      pending.runs.length > 0
-    ) {
-      let runs = pending.runs.slice();
-      let runsInvalid = false;
-      while (runs.length > 1) {
-        const next = [];
-        for (let i = 0; i < runs.length; i += 2) {
-          if (i + 1 < runs.length) {
-            next.push(mergeSavedAtDescFast(runs[i], runs[i + 1], { presorted: true }));
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            // 让出期间新 load 接管/切域：直接放弃，不能覆盖新视图
-            if (
-              state.authorPending !== pending ||
-              pending.domain !== state.domain ||
-              pending.groupId !== state.currentGroupId
-            ) {
-              return false;
-            }
-            // 删除/旁路写入把 runs 作废：退回收尾全量排序（集合已是最新）
-            if (!Array.isArray(pending.runs)) {
-              runsInvalid = true;
-              break;
-            }
-          } else {
-            next.push(runs[i]);
-          }
-        }
-        if (runsInvalid) break;
-        runs = next;
+    // 白名单事件按事件名合帧：同帧多次调用只保留最后一次参数，共用一个 rAF 按首次
+    // 到达顺序派发（如头插多条逐次 notify("grid-order-changed") 只触发一次
+    // detail.syncNavCounter；同 tick 多次 refreshGroups 只拉一次分组快照）
+    this._pending.set(event, args);
+    if (this._pendingRaf) return;
+    this._pendingRaf = requestAnimationFrame(() => {
+      this._pendingRaf = 0;
+      const pending = this._pending;
+      this._pending = new Map();
+      for (const [ev, a] of pending) {
+        const list = this._listeners.get(ev);
+        if (list) list.forEach((fn) => fn(...a));
       }
-      merged = runsInvalid ? sortSavedAtDesc(state[state.domain]) : runs[0];
-      // runs 未覆盖当前域数组（加载期旁路写入/重复页）时不能采信，退回全量排序
-      if (!Array.isArray(merged) || merged.length !== state[state.domain].length) {
-        merged = sortSavedAtDesc(state[state.domain]);
-      }
-    } else {
-      merged = sortSavedAtDesc(state[state.domain]);
-    }
-    // 收尾落笔前再校验一次代际与域/组（让出期间可能已被新 load 接管或切域）
-    if (
-      state.authorPending !== pending ||
-      pending.domain !== state.domain ||
-      pending.groupId !== state.currentGroupId
-    ) {
-      return false;
-    }
-    state[state.domain] = merged;
-    this.clearAuthorPending();
-    state.dataVersion++;
-    this.notify("author-view-merged", {
-      domain: state.domain,
-      groupId: state.currentGroupId,
-      count: state[state.domain].length,
-      reason,
     });
-    return true;
   },
 
   set(key, val) {
@@ -518,9 +401,8 @@ export const store = {
       }
       // 作者视图按 (domain, groupId, direction) 绑定当前数据：域数据整体替换即失效；
       // authorCount page0 会在 store.set 之后同步重建（rAF 渲染前）
-      if (isWorkDomain(key) || key === config.REVIEW_DOMAIN) {
+      if (isWorkDomain(key)) {
         state.authorViewOrder = null;
-        this.clearAuthorPending();
       }
       this.notify(key, val, old);
     }
@@ -534,14 +416,13 @@ export const store = {
   // 静默清空非当前作品型域的内存数组（域切换后释放旧 Work 记录）。
   // 不 notify、不 bump dataVersion：旧域已不是当前视图，当前网格/视图缓存已由
   // appShell.clearActiveGrid 的 reset 释放。只允许 works/favorites/collections；
-  // followings/candidates/review 有跨域读取，永远不在这里清。
+  // followings/candidates 有跨域读取，永远不在这里清。
   clearDomainSilent(domain) {
     if (!config.WORK_RECORD_DOMAINS.includes(domain)) return false;
     if (domain === state.domain) return false;
     if (!Array.isArray(state[domain])) return false;
-    // 视图/延迟归并标记先于空数组早退清理：本地已删空时也必须丢掉旧域残留。
+    // 视图标记先于空数组早退清理：本地已删空时也必须丢掉旧域残留。
     if (state.authorViewOrder?.domain === domain) state.authorViewOrder = null;
-    if (state.authorPending?.domain === domain) this.clearAuthorPending();
     if (state[domain].length === 0) return false;
     state[domain] = [];
     return true;
@@ -562,15 +443,7 @@ export const store = {
     const order = state.authorViewOrder;
     const orderMatches =
       order && order.domain === domain && order.groupId === state.currentGroupId;
-    // P1 pending 期间即使调用方传 preserve=false，也必须保住 order.items：
-    // 否则后续页 matches=false 会走每页全量排序兜底。complete 保持原值——
-    // false 表示仍有尾页未到，true 表示 page0 已无尾页。
-    const pending = Boolean(state.authorPending);
-    // 归并树的 runs 持有记录引用，删除后必须失效，否则收尾归并会把已删记录带回来；
-    // 退回收尾一次全量排序（集合已是最新）。
-    if (pending && state.authorPending.runs) state.authorPending.runs = null;
-    const keepOrder = preserveAuthorOrder || pending;
-    if (keepOrder && orderMatches) {
+    if (preserveAuthorOrder && orderMatches) {
       order.items = order.items.filter((w) => !idSet.has(w.awemeId));
       for (const w of removed) {
         const key = authorKeyOf(w);
@@ -633,8 +506,6 @@ export const store = {
   // 推算（筛选子集下页域下标不可用），items 按到达序携带。
   // ascending 标记取数方向：页内为升序块时消费方须按「视图下标」续填（见 prependWorkRecord）
   appendWorkRecord(domain, groupId, items, done) {
-    // 归并树 runs 不含这条新记录，必须失效退回全量排序，否则收尾会丢记录
-    if (state.authorPending) state.authorPending.runs = null;
     state[domain].push(...items);
     state.dataVersion++;
     this.notify("work-record-appended", { domain, groupId, items, done, mode: "saved", ascending: false });
@@ -644,76 +515,19 @@ export const store = {
   // 域数组须保持 savedAt 降序不变量（头插比较器/键集游标/导出等消费方均按该序假设），
   // 故前插前先反转回降序；事件仍按到达序派发，让消费方按视图下标续填（尾部单调追加）
   prependWorkRecord(domain, groupId, items, done) {
-    if (state.authorPending) state.authorPending.runs = null;
     state[domain].unshift(...items.slice().reverse());
     state.dataVersion++;
     this.notify("work-record-appended", { domain, groupId, items, done, mode: "saved", ascending: true });
   },
 
   // 作者数分页续页：页条目按 authorCount 视图序到达。
-  // 默认路径：页内 sorted + 与域数组双指针归并，state 始终保持 savedAt 降序。
-  // P1 开关打开：加载期直接追加（集合完整、顺序暂缓），收尾 flushAuthorPendingPages
-  // 一次排序恢复不变量；避免每页 O(已加载量) 的归并。
-  appendAuthorViewRecord(domain, groupId, items, done, direction, { loadSeq } = {}) {
+  // 页内 sorted + 与域数组双指针归并，state 始终保持 savedAt 降序。
+  appendAuthorViewRecord(domain, groupId, items, done, direction) {
     const order = state.authorViewOrder;
     const matches =
       order && order.domain === domain && order.groupId === groupId && order.direction === direction;
-    const pending = state.authorPending;
-    const pendingMatches =
-      matches &&
-      pending &&
-      pending.loadSeq === loadSeq &&
-      pending.domain === domain &&
-      pending.groupId === groupId;
-
-    if (config.AUTHOR_COUNT_DEFER_MERGE && pendingMatches) {
-      // 集合完整：直接追加，不排序；order.items 仍保持作者视图到达序。
-      state[domain].push(...items);
-      order.items.push(...items);
-      if (done) order.complete = true;
-      pending.count += items.length;
-      // 归并树：每页块单独排序作为一个 run，收尾两两归并；不改变加载期零排序。
-      if (config.AUTHOR_MERGE_TREE && Array.isArray(pending.runs)) {
-        pending.runs.push(sortSavedAtDesc(items));
-      }
-      state.authorStatePending = true;
-      state.dataVersion++;
-      this.notify("work-record-appended", {
-        domain,
-        groupId,
-        items,
-        done,
-        mode: "authorCount",
-        direction,
-      });
-      return;
-    }
-
-    // P1 开关打开但 pending 失配（旧页混入/异常）：state 可能已含未排序页，
-    // 不能直接走 mergeSavedAtDescFast；全量排序兜底，保证不写坏不变量。
-    if (config.AUTHOR_COUNT_DEFER_MERGE && (matches || state.authorStatePending)) {
-      // 走全量排序兜底后 runs 不再可信（可能含重复/缺失页），收尾必须重排。
-      if (state.authorPending) state.authorPending.runs = null;
-      state[domain] = sortSavedAtDesc([...state[domain], ...items]);
-      if (matches) {
-        order.items.push(...items);
-        if (done) order.complete = true;
-      }
-      state.dataVersion++;
-      this.notify("work-record-appended", {
-        domain,
-        groupId,
-        items,
-        done,
-        mode: "authorCount",
-        direction,
-      });
-      console.warn("[DDM] author pending mismatch, full sort fallback");
-      return;
-    }
-
-    // 旧路径（开关关闭，或非 authorCount 视图）：作者视图页游标保证页间唯一，
-    // 先走快路径；debug 发现重复时快路径返回 null，回退全局去重的慢路径兜底。
+    // 作者视图页游标保证页间唯一，先走快路径；debug 发现重复时快路径返回 null，
+    // 回退全局去重的慢路径兜底。
     const merged = mergeSavedAtDescFast(state[domain], items, {
       assertUnique: config.DEBUG_GRID_ASSERT === true,
     });
@@ -739,28 +553,52 @@ export const store = {
     state.dataVersion++;
   },
 
-  // 回顾域引用移除（idKey 由 reviewKind 决定：作品 awemeId / 作者 uid）
-  removeReviewItemsSilent(idSet, idKey) {
-    state.review = state.review.filter((item) => !idSet.has(String(item[idKey])));
+  // 作者域「全部」分组内移动（校准分流确认后本地收口）：只改分组归属、不摘卡——作者卡
+  // 不展示组名，当前视图集合不变；记录对象与视图共享引用，原地写入即两处一致
+  updateAuthorGroupSilent(domain, idSet, targetGroupId) {
+    let changed = false;
+    let moved = 0;
+    const sourceGroups = new Map();
+    for (const f of state[domain]) {
+      if (!idSet.has(String(f.uid))) continue;
+      const prev = String(f.groupId || "uncategorized");
+      if (prev === targetGroupId) continue;
+      if (f.groupId) sourceGroups.set(f.groupId, (sourceGroups.get(f.groupId) || 0) + 1);
+      f.groupId = targetGroupId;
+      changed = true;
+      moved++;
+    }
+    if (!changed) return;
     state.dataVersion++;
+    const targetKey = `${domain}|${targetGroupId}`;
+    if (typeof state.gridTotals[targetKey] === "number") state.gridTotals[targetKey] += moved;
+    for (const [groupId, count] of sourceGroups) {
+      const key = `${domain}|${groupId}`;
+      if (typeof state.gridTotals[key] === "number") {
+        state.gridTotals[key] = Math.max(0, state.gridTotals[key] - count);
+      }
+    }
   },
 
+  // 作者域记录删除后的成员资格主键集收口（批量删除/侧栏移除共用）：作品卡作者 chip 与
+  // 侧栏作者头都读这两个集合，删了记录不摘集合会让 chip 与按钮态残留（移入分组不调本方法，
+  // 记录仍在域内、成员资格不变）
+  dropAuthorUids(domain, ids) {
+    const set =
+      domain === "followings" ? state.followedUids : domain === "candidates" ? state.candidateUids : null;
+    if (!set) return;
+    for (const id of ids) set.delete(String(id));
+  },
 };
 
 // ---------- utils ----------
 export const utils = {
-  // 域类型判定：回顾域按 state.reviewKind 动态归入作品型或作者型
+  // 域类型判定（shared/domains.js 纯函数包一层，缺省取当前域）
   isWorkRecordDomain(domain = state.domain) {
-    return (
-      isWorkDomain(domain) ||
-      (domain === config.REVIEW_DOMAIN && state.reviewKind === "works")
-    );
+    return isWorkDomain(domain);
   },
   isAuthorRecordDomain(domain = state.domain) {
-    return (
-      isAuthorDomain(domain) ||
-      (domain === config.REVIEW_DOMAIN && state.reviewKind === "authors")
-    );
+    return isAuthorDomain(domain);
   },
   pickHttpsUrl(url) {
     if (!url) return "";
@@ -796,14 +634,21 @@ export const utils = {
   // 查询是纯内存判位、不读布局。**禁止改回逐元素 getBoundingClientRect**：队列每帧要判
   // 十余项，rect 读会在与卡片填充/封面提交（改 background-image）交替时反复强制同步布局，
   // 8s 连续滚动实测占主线程 20%（见 docs/09-invariants.md 媒体红线）。root 传滚动容器——主网格传
-  // dom.mainGrid，侧边栏传 dom.sidebarBody；容器折叠（侧栏收起）时交集为空，整列自然降为预取
-  createOnScreenSet(root) {
+  // dom.mainGrid，侧边栏传 dom.sidebarBody；容器折叠（侧栏收起）时交集为空，整列自然降为预取。
+  // onChange：目标由屏外进入屏内时回调（探针队列据此唤醒已停链的 rAF——只有 enqueue 与探针
+  // 落定会唤醒队列时，滚动把队内预取任务带进视口后要等在途预取结束才会派发）
+  createOnScreenSet(root, onChange = null) {
     const inside = new WeakSet();
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting) inside.add(entry.target);
-          else inside.delete(entry.target);
+          if (entry.isIntersecting) {
+            if (inside.has(entry.target)) continue;
+            inside.add(entry.target);
+            if (onChange) onChange(entry.target);
+          } else {
+            inside.delete(entry.target);
+          }
         }
       },
       { root, rootMargin: "0px", threshold: 0 },
@@ -845,16 +690,14 @@ export const utils = {
     if (d.toDateString() === new Date(now).toDateString()) return hour + ":" + min;
     return month + "/" + day + " " + hour + ":" + min;
   },
-  // 关注者最近更新日期展示：今天 → "今天 HH:MM"，同年 → "M月D日 HH:MM"，更早 → "YYYY年M月D日"；无数据 → "—"
+  // 作者最近更新/侧栏作者头日期只到日期级（不含时分秒），统一 "YYYY-MM-DD"——与作品卡发布
+  // 日期（formatPublishDate）同形，全站不再出现「今天 / M月D日 / YYYY年M月D日」这类相对写法；
+  // 无数据 → "—"
   formatUpdateTime(ts) {
     if (!ts) return "—";
     const d = new Date(ts);
-    const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
-    const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
-    if (d.toDateString() === now.toDateString()) return "今天 " + hm;
-    if (d.getFullYear() === now.getFullYear()) return d.getMonth() + 1 + "月" + d.getDate() + "日 " + hm;
-    return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日";
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   },
   // 作品发布日期展示：create_time 为秒级 Unix 时间戳 → "YYYY-MM-DD"；缺失/0 返回空串（调用方隐藏日期位）
   formatPublishDate(sec) {
@@ -879,13 +722,15 @@ export const runtimeConfig = {
       await chrome.storage.local.set({ [this.KEY]: { ...this.DEFAULTS } });
       this._cache = { ...this.DEFAULTS };
     } else {
-      this._cache = { ...this.DEFAULTS, ...cfg };
+      // 旧配置可能存着历史版本允许的超大值：进内存前先钳到当前量级，
+      // 设置页回填与运行参数都拿同一份清洗后的值
+      this._cache = sanitizeRuntimeConfig({ ...this.DEFAULTS, ...cfg });
     }
     applyRuntimeConfigToClient();
     return this._cache;
   },
   async save(values) {
-    const next = { ...this.DEFAULTS, ...values };
+    const next = sanitizeRuntimeConfig({ ...this.DEFAULTS, ...values });
     await chrome.storage.local.set({ [this.KEY]: next });
     // 先落盘再更新内存缓存：写盘失败时不能留下“UI 已生效、磁盘仍旧值”的假象
     this._cache = next;
@@ -896,30 +741,34 @@ export const runtimeConfig = {
   },
 };
 
-// runtimeConfig 中由 options 侧直接消费的派生配置：批量下载并发、网格滚动/渲染、
-// 媒体探针、侧栏与媒体参数。统一在 load/save 后回写 config，确保设置页保存后
-// 无需刷新页面即可生效；非法值按默认值回落，整数项只保留下限、不设人为上限。
+// runtimeConfig 中由 options 侧直接消费的派生配置：批量下载并发、活动 DOM 上限、
+// 侧栏触底距离与默认列数。统一在 load/save 后回写 config，确保设置页保存后
+// 无需刷新页面即可生效；非法值按默认值回落。其余性能参数已固定为 config 常量。
 function positiveInt(raw, fallback) {
   const value = Number(raw);
   return Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
 }
 
-function nonNegativeInt(raw, fallback) {
-  const value = Number(raw);
-  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+function cappedInt(raw, fallback, max) {
+  return Math.min(max, positiveInt(raw, fallback));
 }
 
-function positiveNumber(raw, fallback) {
-  const value = Number(raw);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function normalizeRetryDelays(raw, fallback) {
-  const source = Array.isArray(raw) ? raw : fallback;
-  const out = source
-    .map((value) => Number(value))
-    .filter((value) => Number.isInteger(value) && value >= 1);
-  return out.length ? out : [...fallback];
+// 性能入口的单一清洗：load / save / 设置回填共用。只在这两个键上做上限，
+// 其余运行参数仍按原语义（≥1、无上限）处理。
+function sanitizeRuntimeConfig(cfg) {
+  return {
+    ...cfg,
+    gridFirstPageSize: cappedInt(
+      cfg.gridFirstPageSize,
+      RUNTIME_DEFAULTS.gridFirstPageSize,
+      GRID_FIRST_PAGE_SIZE_LIMIT,
+    ),
+    gridMountMax: cappedInt(
+      cfg.gridMountMax,
+      RUNTIME_DEFAULTS.gridMountMax,
+      GRID_MOUNT_MAX_LIMIT,
+    ),
+  };
 }
 
 function applyRuntimeConfigToClient() {
@@ -928,158 +777,22 @@ function applyRuntimeConfigToClient() {
     config.DOWNLOAD_CONCURRENCY_MIN,
     positiveInt(cfg.downloadConcurrency, RUNTIME_DEFAULTS.downloadConcurrency),
   );
-  // 活动 DOM 硬上限；筛选预铺上限再按活动上限收口（与 VirtualGrid.render 的
-  // min 三重上限同口径，配置里保留用户原值，只在运行时钳制）
-  const mountMax = positiveInt(cfg.gridMountMax, RUNTIME_DEFAULTS.gridMountMax);
-  config.GRID_MOUNT_MAX = mountMax;
-  config.GRID_PREMOUNT_CAP = positiveInt(
-    cfg.gridPremountCap,
-    RUNTIME_DEFAULTS.gridPremountCap,
+  // 活动 DOM 硬上限（设置「性能 → 加载」）：与 sanitizeRuntimeConfig 同源钳制
+  config.GRID_MOUNT_MAX = cappedInt(
+    cfg.gridMountMax,
+    RUNTIME_DEFAULTS.gridMountMax,
+    GRID_MOUNT_MAX_LIMIT,
   );
-  config.GRID_PREMOUNT_CAP_FILTER = Math.min(
-    mountMax,
-    positiveInt(cfg.gridPremountCapFilter, RUNTIME_DEFAULTS.gridPremountCapFilter),
-  );
-  // 滚近底部单次扩容步长（options 侧消费；首屏/续页页大小由 background 自己读 runtimeConfig）
-  config.GRID_EXTEND_STEP = positiveInt(
-    cfg.gridExtendStep,
-    RUNTIME_DEFAULTS.gridExtendStep,
-  );
-  // 网格滚动/渲染
-  config.GRID_EXTEND_JUMP_STEP = positiveInt(
-    cfg.gridExtendJumpStep,
-    RUNTIME_DEFAULTS.gridExtendJumpStep,
-  );
-  config.GRID_EXTEND_THRESHOLD = positiveNumber(
-    cfg.gridExtendThreshold,
-    RUNTIME_DEFAULTS.gridExtendThreshold,
-  );
-  config.RENDER_CHUNK_SIZE = positiveInt(
-    cfg.renderChunkSize,
-    RUNTIME_DEFAULTS.renderChunkSize,
-  );
-  config.RENDER_BUILD_BUDGET_MS = positiveInt(
-    cfg.renderBuildBudgetMs,
-    RUNTIME_DEFAULTS.renderBuildBudgetMs,
-  );
-  config.FILL_FRAME_BUDGET_MS = positiveInt(
-    cfg.fillFrameBudgetMs,
-    RUNTIME_DEFAULTS.fillFrameBudgetMs,
-  );
-  config.DEMOTE_FRAME_BUDGET_MS = positiveInt(
-    cfg.demoteFrameBudgetMs,
-    RUNTIME_DEFAULTS.demoteFrameBudgetMs,
-  );
-  config.GRID_IMG_PER_FRAME = positiveInt(
-    cfg.gridImgPerFrame,
-    RUNTIME_DEFAULTS.gridImgPerFrame,
-  );
-  config.PROBE_PREFETCH_INFLIGHT = positiveInt(
-    cfg.probePrefetchInflight,
-    RUNTIME_DEFAULTS.probePrefetchInflight,
-  );
-  config.PROBE_MAX_QUEUE = positiveInt(
-    cfg.probeMaxQueue,
-    RUNTIME_DEFAULTS.probeMaxQueue,
-  );
-  config.GRID_WINDOW_SCREENS = positiveNumber(
-    cfg.gridWindowScreens,
-    RUNTIME_DEFAULTS.gridWindowScreens,
-  );
-  config.OBSERVE_CHUNK_SIZE = positiveInt(
-    cfg.observeChunkSize,
-    RUNTIME_DEFAULTS.observeChunkSize,
-  );
-  config.RENDER_SHELL_SWAP_MIN = positiveInt(
-    cfg.renderShellSwapMin,
-    RUNTIME_DEFAULTS.renderShellSwapMin,
-  );
-  // 全量加载调度 / authorCount 免归并：布尔开关按 true 严格判定，数值项只保下限
-  config.EAGER_LOAD_SCHEDULER = cfg.eagerLoadScheduler === true;
-  config.EAGER_LOAD_DEEP_REST_EVERY = positiveInt(
-    cfg.eagerLoadDeepRestEvery,
-    RUNTIME_DEFAULTS.eagerLoadDeepRestEvery,
-  );
-  config.EAGER_LOAD_DEEP_REST_TIMEOUT_MS = nonNegativeInt(
-    cfg.eagerLoadDeepRestTimeoutMs,
-    RUNTIME_DEFAULTS.eagerLoadDeepRestTimeoutMs,
-  );
-  config.EAGER_LOAD_PAGE_BUDGET_MS = positiveInt(
-    cfg.eagerLoadPageBudgetMs,
-    RUNTIME_DEFAULTS.eagerLoadPageBudgetMs,
-  );
-  config.AUTHOR_COUNT_DEFER_MERGE = cfg.authorCountDeferMerge === true;
-  config.AUTHOR_MERGE_TREE = cfg.authorMergeTree === true;
-  // 侧边作品栏
-  config.SIDEBAR_IMG_PER_FRAME = positiveInt(
-    cfg.sidebarImgPerFrame,
-    RUNTIME_DEFAULTS.sidebarImgPerFrame,
-  );
+  // 侧边作品栏：触底加载距离与默认展开列数
   config.SIDEBAR_SCROLL_THRESHOLD = positiveInt(
     cfg.sidebarScrollThreshold,
     RUNTIME_DEFAULTS.sidebarScrollThreshold,
-  );
-  config.SIDEBAR_FILL_THRESHOLD = positiveInt(
-    cfg.sidebarFillThreshold,
-    RUNTIME_DEFAULTS.sidebarFillThreshold,
-  );
-  config.SIDEBAR_KEEP_ITEMS = nonNegativeInt(
-    cfg.sidebarKeepItems,
-    RUNTIME_DEFAULTS.sidebarKeepItems,
-  );
-  config.SIDEBAR_PRUNE_BATCH = positiveInt(
-    cfg.sidebarPruneBatch,
-    RUNTIME_DEFAULTS.sidebarPruneBatch,
-  );
-  config.SIDEBAR_REBUILD_PAGE = positiveInt(
-    cfg.sidebarRebuildPage,
-    RUNTIME_DEFAULTS.sidebarRebuildPage,
-  );
-  config.SIDEBAR_REBUILD_THRESHOLD = positiveInt(
-    cfg.sidebarRebuildThreshold,
-    RUNTIME_DEFAULTS.sidebarRebuildThreshold,
-  );
-  config.SIDEBAR_REBUILD_GUARD_MS = positiveInt(
-    cfg.sidebarRebuildGuardMs,
-    RUNTIME_DEFAULTS.sidebarRebuildGuardMs,
   );
   config.SIDEBAR_DEFAULT_COLS = positiveInt(
     cfg.sidebarDefaultCols,
     RUNTIME_DEFAULTS.sidebarDefaultCols,
   );
-  config.SIDEBAR_COVER_RETRY_DELAY = positiveInt(
-    cfg.sidebarCoverRetryDelay,
-    RUNTIME_DEFAULTS.sidebarCoverRetryDelay,
-  );
-  // 媒体
-  config.VIDEO_RETRY_DELAYS = normalizeRetryDelays(
-    cfg.videoRetryDelays,
-    RUNTIME_DEFAULTS.videoRetryDelays,
-  );
-  config.VIDEO_RETRY_MAX = positiveInt(
-    cfg.videoRetryMax,
-    RUNTIME_DEFAULTS.videoRetryMax,
-  );
-  config.VIDEO_RETRY_FALLBACK_DELAY = positiveInt(
-    cfg.videoRetryFallbackDelay,
-    RUNTIME_DEFAULTS.videoRetryFallbackDelay,
-  );
-  config.VIDEO_FALLBACK_TIMEOUT = positiveInt(
-    cfg.videoFallbackTimeout,
-    RUNTIME_DEFAULTS.videoFallbackTimeout,
-  );
-  config.MEDIA_FAIL_WINDOW = positiveInt(
-    cfg.mediaFailWindow,
-    RUNTIME_DEFAULTS.mediaFailWindow,
-  );
-  config.MEDIA_FAIL_MAX = positiveInt(
-    cfg.mediaFailMax,
-    RUNTIME_DEFAULTS.mediaFailMax,
-  );
-  config.MEDIA_BREAK_COOLDOWN = positiveInt(
-    cfg.mediaBreakCooldown,
-    RUNTIME_DEFAULTS.mediaBreakCooldown,
-  );
+  // 下载
   config.DOWNLOAD_MAX_RETRY = positiveInt(
     cfg.downloadMaxRetry,
     RUNTIME_DEFAULTS.downloadMaxRetry,
@@ -1120,8 +833,8 @@ function mainGridViewportHeight() {
 // 容差带百分比不设上限；观察圈屏数只要求 >0，允许小数（默认 1.8 屏 / 2.7 屏，约等于旧版
 // 1600px / 2400px 在 900px 视口下的距离）。无 max 的键在 values() 中不做上限钳制。
 export const APPEARANCE_SPEC = Object.freeze({
-  // 主网格卡宽：作品族（works/favorites/collections）与作者域（followings/candidates/
-  // review）共用一套，实际列宽在容差带内自适应
+  // 主网格卡宽：作品族（works/favorites/collections）与作者域（followings/candidates）
+  // 共用一套，实际列宽在容差带内自适应
   cardSize: Object.freeze({ def: 240, min: 120, max: 480 }),
   // 侧边作品栏独立卡宽：固定值，不随主网格卡宽/窗口宽度在容差带内浮动；只影响侧栏
   // 列数与档位宽。v4 前没有该键，旧数据按当时的 cardSize 继承一次（见 values()）
@@ -1136,8 +849,8 @@ export const APPEARANCE_SPEC = Object.freeze({
   sidebarCardGap: Object.freeze({ def: 8, min: 0, max: 48 }),
   cardSizeBandMin: Object.freeze({ def: 80, min: 1 }),
   cardSizeBandMax: Object.freeze({ def: 120, min: 1 }),
-  // 滚动填充/卸载观察圈（屏，按主网格视口高换算 px）。只校验 >0，不做任何上限约束
-  //（两圈滞回关系由设置页文案提示，不硬拦）
+  // 滚动观察圈（屏，按主网格视口高换算 px）：预载圈作用于主网格与侧栏，卸载圈只作用于
+  // 侧栏。只校验 >0，不做任何上限约束（两圈滞回关系由设置页文案提示，不硬拦）
   observerRootMarginScreens: Object.freeze({ def: 1.8, min: 0.1, integer: false }),
   unloadRootMarginScreens: Object.freeze({ def: 2.7, min: 0.1, integer: false }),
 });
@@ -1150,57 +863,30 @@ const LEGACY_CARD_KEYS = Object.freeze({
   cardSizeBandMax: ["worksBandMax", "authorBandMax"],
 });
 
-// 网格加载/挂载/滚动、侧栏、媒体参数（设置「高级」组三页）；作品数排序/增量更新/扫描分块等
-// 后台处理键同在本表，入口在「网格 → 作品数排序/增量更新」「任务调度 → 写入与分块」：走 runtimeConfig 的跨层
-// 运行参数，默认值与 background 共用 shared/runtime-defaults.js。整数项只校验下限、
-// 不设人为上限；gridExtendThreshold / gridWindowScreens 允许小数；视频重试间隔
-// 以正整数列表保存。gridFirstPageSize / gridPageSize 分别驱动 background 首屏页与续页大小，
-// gridExtendStep 控制 options 滚近底部单次扩容步长，活动上限与两个预铺上限影响
-// options 当前 DOM 规模。
+// 性能相关设置只保留用户能直接感知的四项：网格首屏条数、活动卡片上限、
+// 侧栏触底加载距离（以上三项在「性能」页）、侧栏默认展开列数（外观页）。
+// 其余加载/渲染/探针/熔断参数为固定内部值，2026-12-11 起不再暴露到设置页。
+// gridFirstPageSize 驱动 background 首屏页大小；gridMountMax 是 options 活动 DOM 硬上限。
+// 两者按 [1, 上限] 校验：上限取 shared/limits.js，与内部窗口/消息边界同一量级。
 export const PERFORMANCE_SPEC = Object.freeze({
-  gridFirstPageSize: Object.freeze({ def: RUNTIME_DEFAULTS.gridFirstPageSize, min: 1 }),
-  gridPageSize: Object.freeze({ def: RUNTIME_DEFAULTS.gridPageSize, min: 1 }),
-  eagerLoadScheduler: Object.freeze({ def: RUNTIME_DEFAULTS.eagerLoadScheduler, boolean: true }),
-  eagerLoadDeepRestEvery: Object.freeze({ def: RUNTIME_DEFAULTS.eagerLoadDeepRestEvery, min: 1 }),
-  eagerLoadDeepRestTimeoutMs: Object.freeze({ def: RUNTIME_DEFAULTS.eagerLoadDeepRestTimeoutMs, min: 0 }),
-  eagerLoadPageBudgetMs: Object.freeze({ def: RUNTIME_DEFAULTS.eagerLoadPageBudgetMs, min: 1 }),
-  authorCountDeferMerge: Object.freeze({ def: RUNTIME_DEFAULTS.authorCountDeferMerge, boolean: true }),
-  authorMergeTree: Object.freeze({ def: RUNTIME_DEFAULTS.authorMergeTree, boolean: true }),
-  gridExtendStep: Object.freeze({ def: RUNTIME_DEFAULTS.gridExtendStep, min: 1 }),
-  gridMountMax: Object.freeze({ def: RUNTIME_DEFAULTS.gridMountMax, min: 1 }),
-  gridPremountCap: Object.freeze({ def: RUNTIME_DEFAULTS.gridPremountCap, min: 1 }),
-  gridPremountCapFilter: Object.freeze({ def: RUNTIME_DEFAULTS.gridPremountCapFilter, min: 1 }),
-  gridExtendJumpStep: Object.freeze({ def: RUNTIME_DEFAULTS.gridExtendJumpStep, min: 1 }),
-  gridExtendThreshold: Object.freeze({ def: RUNTIME_DEFAULTS.gridExtendThreshold, min: 0, integer: false, positive: true }),
-  renderChunkSize: Object.freeze({ def: RUNTIME_DEFAULTS.renderChunkSize, min: 1 }),
-  renderBuildBudgetMs: Object.freeze({ def: RUNTIME_DEFAULTS.renderBuildBudgetMs, min: 1 }),
-  fillFrameBudgetMs: Object.freeze({ def: RUNTIME_DEFAULTS.fillFrameBudgetMs, min: 1 }),
-  demoteFrameBudgetMs: Object.freeze({ def: RUNTIME_DEFAULTS.demoteFrameBudgetMs, min: 1 }),
-  gridImgPerFrame: Object.freeze({ def: RUNTIME_DEFAULTS.gridImgPerFrame, min: 1 }),
-  probePrefetchInflight: Object.freeze({ def: RUNTIME_DEFAULTS.probePrefetchInflight, min: 1 }),
-  probeMaxQueue: Object.freeze({ def: RUNTIME_DEFAULTS.probeMaxQueue, min: 1 }),
-  gridWindowScreens: Object.freeze({ def: RUNTIME_DEFAULTS.gridWindowScreens, min: 0, integer: false, positive: true }),
-  observeChunkSize: Object.freeze({ def: RUNTIME_DEFAULTS.observeChunkSize, min: 1 }),
-  renderShellSwapMin: Object.freeze({ def: RUNTIME_DEFAULTS.renderShellSwapMin, min: 1 }),
-  sidebarImgPerFrame: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarImgPerFrame, min: 1 }),
-  sidebarScrollThreshold: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarScrollThreshold, min: 1 }),
-  sidebarFillThreshold: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarFillThreshold, min: 1 }),
-  sidebarKeepItems: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarKeepItems, min: 0 }),
-  sidebarPruneBatch: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarPruneBatch, min: 1 }),
-  sidebarRebuildPage: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarRebuildPage, min: 1 }),
-  sidebarRebuildThreshold: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarRebuildThreshold, min: 1 }),
-  sidebarRebuildGuardMs: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarRebuildGuardMs, min: 1 }),
-  sidebarDefaultCols: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarDefaultCols, min: 1 }),
-  sidebarCoverRetryDelay: Object.freeze({ def: RUNTIME_DEFAULTS.sidebarCoverRetryDelay, min: 1 }),
-  videoRetryDelays: Object.freeze({ def: RUNTIME_DEFAULTS.videoRetryDelays, min: 1, list: true }),
-  videoRetryMax: Object.freeze({ def: RUNTIME_DEFAULTS.videoRetryMax, min: 1 }),
-  videoRetryFallbackDelay: Object.freeze({ def: RUNTIME_DEFAULTS.videoRetryFallbackDelay, min: 1 }),
-  videoFallbackTimeout: Object.freeze({ def: RUNTIME_DEFAULTS.videoFallbackTimeout, min: 1 }),
-  mediaFailWindow: Object.freeze({ def: RUNTIME_DEFAULTS.mediaFailWindow, min: 1 }),
-  mediaFailMax: Object.freeze({ def: RUNTIME_DEFAULTS.mediaFailMax, min: 1 }),
-  mediaBreakCooldown: Object.freeze({ def: RUNTIME_DEFAULTS.mediaBreakCooldown, min: 1 }),
-  authorViewCacheMax: Object.freeze({ def: RUNTIME_DEFAULTS.authorViewCacheMax, min: 1 }),
-  broadcastUpsertsMax: Object.freeze({ def: RUNTIME_DEFAULTS.broadcastUpsertsMax, min: 1 }),
+  gridFirstPageSize: Object.freeze({
+    def: RUNTIME_DEFAULTS.gridFirstPageSize,
+    min: 1,
+    max: GRID_FIRST_PAGE_SIZE_LIMIT,
+  }),
+  gridMountMax: Object.freeze({
+    def: RUNTIME_DEFAULTS.gridMountMax,
+    min: 1,
+    max: GRID_MOUNT_MAX_LIMIT,
+  }),
+  sidebarScrollThreshold: Object.freeze({
+    def: RUNTIME_DEFAULTS.sidebarScrollThreshold,
+    min: 1,
+  }),
+  sidebarDefaultCols: Object.freeze({
+    def: RUNTIME_DEFAULTS.sidebarDefaultCols,
+    min: 1,
+  }),
 });
 
 export const appearance = {
@@ -1329,8 +1015,6 @@ export const appearance = {
 
 // ---------- services ----------
 export const services = {
-  // 全量加载分帧调度器：默认开关关闭时所有入口 no-op（见 config.EAGER_LOAD_SCHEDULER）
-  _eagerLoad: new EagerLoadScheduler({ config }),
   // 网格渐进加载的全局代际计数：每次 loadDomainData 递增，作废所有在途分页循环
   _gridLoadSeq: 0,
   // 在途分页加载计数（并发加载各自 +1/-1，finally 保证必减）：STORE_CHANGED 增量收口
@@ -1356,7 +1040,7 @@ export const services = {
 
   async findSecUid() {
     // 配置面板填写的本地 secUid 优先（两模式通用）：它是用户显式指定的本人身份，
-    // 比任意打开的 /user/* 标签页更可靠（后者可能是他人主页，同步「我的关注」会命中 2096）。
+    // 比任意打开的 /user/* 标签页更可靠（后者可能是他人主页，扫描「我的关注」会命中 2096）。
     const { independentMode, secUid } = await chrome.storage.local.get(["independentMode", "secUid"]);
     if (secUid && secUid !== "self") return secUid;
 
@@ -1384,13 +1068,13 @@ export const services = {
     return "";
   },
 
-  // 作品域主键集（导航轨「校准」）：background 只读索引键、不物化记录。
-  // order 为 { sort, direction, limit }：缺省走历史语义（该分组 groupId 索引原序、整组），
-  // 传了则按当前网格排序序返回前 limit 条（校准批次选择跟随排序，见 sync.js）。
+  // 作品型三域主键集（顶栏「校准」）：background 只读索引键、不物化记录。
+  // domain 缺省 works；order 为 { sort, direction, limit }：缺省走历史语义（该分组 groupId
+  // 索引原序、整组），传了则按当前网格排序序返回前 limit 条（校准批次选择跟随排序，见 sync.js）。
   // 返回 { ids, error }：error 由 background 业务码透传（如 AUTHOR_VIEW_INCOMPLETE），
   // 调用方据此给具体提示；空域/空分组 ids 为 []
-  async loadWorkIds(groupId = "", order = null) {
-    const message = { type: "GET_WORK_IDS", groupId: groupId || "" };
+  async loadWorkIds(domain, groupId = "", order = null) {
+    const message = { type: "GET_WORK_IDS", domain: domain || "works", groupId: groupId || "" };
     if (order) Object.assign(message, order);
     const res = await this.bgMsg(message).catch(() => null);
     if (!res || !Array.isArray(res.ids)) {
@@ -1400,26 +1084,19 @@ export const services = {
     return { ids: res.ids.map(String).filter(Boolean), error: null };
   },
 
-  // 回顾域真实数据：background 按引用回源 hydration 后返回完整记录
-  async loadReviewItems(groupId) {
-    const res = await this.bgMsg({ type: "GET_REVIEW", groupId });
-    if (res.error) throw new Error(res.error);
-    state.reviewSourceDomain = res.sourceDomain || null;
-    state.reviewKind = res.kind || "works";
-    return { items: res.reviewItems || [], total: res.total || 0 };
-  },
-
-  // mode：replace 整批替换 / append 保留既有引用只追加
-  async saveReviewBatch({ sourceDomain, sourceIds, groupId, mode = "replace" }) {
-    return this.bgMsg({ type: "SAVE_REVIEW_BATCH", sourceDomain, sourceIds, groupId, mode });
-  },
-
-  async deleteReviewItems(sourceDomain, sourceIds) {
-    return this.bgMsg({ type: "DELETE_REVIEW", sourceDomain, sourceIds });
-  },
-
-  async moveReviewItems(sourceDomain, sourceIds, targetGroupId) {
-    return this.bgMsg({ type: "MOVE_REVIEW", sourceDomain, sourceIds, targetGroupId });
+  // 作品型三域存在性一次判定（详情三态按钮 / 侧栏每页）：单条消息 + 后台单只读事务
+  // 跨 works/favorites/collections 三表 getKey 直取，不再分三条消息各开事务。
+  // 任一环节失败按空集降级（保守按不存在展示，后续点击走服务端合并去重兜底）
+  async fetchWorkPresence(ids) {
+    const list = (ids || []).map(String).filter(Boolean);
+    if (list.length === 0) return { works: new Set(), favorites: new Set(), collections: new Set() };
+    const res = await this.bgMsg({ type: "GET_WORK_PRESENCE", ids: list }).catch(() => null);
+    const toSet = (arr) => new Set(Array.isArray(arr) ? arr.map(String) : []);
+    return {
+      works: toSet(res?.works),
+      favorites: toSet(res?.favorites),
+      collections: toSet(res?.collections),
+    };
   },
 
   async loadAuthorRecords(domain, groupId) {
@@ -1436,10 +1113,32 @@ export const services = {
     return { followings: res.followings || null, candidates: res.candidates || null };
   },
 
-  // 侧栏作者头：按 secUid 取平台精准作品数（background 双模只读查询，不落库）。
-  // 失败返回 null，头部保留已存储摘要
+  // 侧栏作者头：按 secUid 取平台精准作品数（background 双模只读查询；作者域回写走
+  // saveAuthorStats）。网络失败返回 null；平台业务失败返回 { ok:false, error } 供头部
+  // 展示临时异常状态（私密/注销/未登录/超时），调用方据此区分「失败」与「无响应」
   async loadAuthorStats(secUid) {
     const res = await this.bgMsg({ type: "RESOLVE_AUTHOR_STATS", secUid }).catch(() => null);
+    if (!res) return null;
+    return res.ok === true ? res : { ok: false, error: res.error || "" };
+  },
+
+  // 侧栏作者头学到的权威统计回写关注/候选两域（作品型三域没有作者记录可走校准
+  // 链路）：background 只补已存在的作者记录，计数/日期只增不减；真实写入才广播点载荷，
+  // 作者域网格（回包期间用户已切域）与其它 options 页原地更新卡片。头部展示不依赖落库
+  // 结果，失败静默
+  async saveAuthorStats(uid, { awemeCount = 0, lastUpdateAt = 0 } = {}) {
+    return this.bgMsg({
+      type: "PATCH_AUTHOR_STATS",
+      uid: String(uid),
+      awemeCount: Number(awemeCount) || 0,
+      lastUpdateAt: Number(lastUpdateAt) || 0,
+    }).catch(() => null);
+  },
+
+  // 侧栏作者头「入库分布」：作品域内该作者在各分组的记录数（background 只读分组索引
+  // count，不物化记录）。失败返回 null，头部隐藏分布段（不谎报 0）
+  async loadAuthorWorkGroups(uid) {
+    const res = await this.bgMsg({ type: "GET_AUTHOR_WORK_GROUPS", uid: String(uid) }).catch(() => null);
     if (!res || res.ok !== true) return null;
     return res;
   },
@@ -1468,32 +1167,8 @@ export const services = {
     return { groups: res.groups || [], counts: res.counts || {}, total: res.total || 0 };
   },
 
-  // 随机回顾抽样（background 主键抽样 + 批量取记录）：不等待网格分页加载，不物化整域。
-  // P1 固定整个域（groupId=all）；返回 items/poolSize/eligible/remaining
-  async pickRandomRecords({
-    domain,
-    groupId = "all",
-    count = config.RANDOM_REVIEW_DEFAULT_COUNT,
-    excludeIds = [],
-  } = {}) {
-    const res = await this.bgMsg({
-      type: "GET_RANDOM_RECORDS",
-      domain,
-      groupId,
-      count,
-      excludeIds: excludeIds.slice(-config.RANDOM_REVIEW_MAX_EXCLUDE),
-    });
-    if (res.error) throw new Error(res.error);
-    return res;
-  },
-
   isGridLoading() {
     return this._gridLoadCount > 0;
-  },
-
-  // 滚动/输入/详情打开时提前结束当前深休息；不并发、不改页序。
-  boostEagerLoad() {
-    this._eagerLoad.boost();
   },
 
   // 首屏就绪等待（装饰性请求错峰用）：返回本域本次加载的首屏 Promise——首页渲染落笔
@@ -1552,7 +1227,7 @@ export const services = {
     return independentMode === true;
   },
 
-  // 域总量落库的统一收口：作者域/回顾域/作品域三个分支共用，避免 total 语义改一处漏两处。
+  // 域总量落库的统一收口：作者域/作品域两个分支共用，避免 total 语义改一处漏两处。
   // gridSlots 只属于作品域分页占位，由调用方在 helper 之后额外设置。
   _applyGridTotal(domain, groupId, total) {
     state.gridTotals[`${domain}|${groupId}`] = total;
@@ -1586,15 +1261,6 @@ export const services = {
         const total = data.length;
         this._applyGridTotal(domain, groupId, total);
         store.set(domain, data);
-        return;
-      }
-      // 回顾域：引用已由 background 回源 hydration，单发全量（批次上限 500）
-      if (domain === config.REVIEW_DOMAIN) {
-        const data = await this.loadReviewItems(groupId);
-        if (state.currentGroupId !== groupId || state.domain !== domain) return;
-        const total = data.total;
-        this._applyGridTotal(domain, groupId, total);
-        store.set(domain, data.items);
         return;
       }
       const meta = config.DOMAINS_META[domain];
@@ -1641,29 +1307,18 @@ export const services = {
           complete: !res.hasMore,
         };
       }
-      // 全量分帧调度在 page0 落库后启动；page0 本身不经过调度器，首屏不等让出。
-      this._eagerLoad.begin({ seq });
-      // P1：authorCount 加载期只追加、不逐页归并；收尾在 finally flush 一次排序。
-      // 必须在首屏等待前建立 pending，避免加载期本地删除把 order 置空后走进全量排序兜底。
-      if (sort === "authorCount" && config.AUTHOR_COUNT_DEFER_MERGE) {
-        store.beginAuthorLoad({
-          loadSeq: seq,
-          domain,
-          groupId,
-          direction,
-          // 归并树 page0 run：authorCount 的 domainItems 已按 savedAt 排好序
-          baseItems: domainItems,
-        });
-      } else {
-        store.clearAuthorPending();
-      }
       // 首屏错峰：等首页渲染落笔 + 首屏填充跑一轮后再启动余页串行拉取（见 _fireFirstScreenOnRender）
       this._fireFirstScreenOnRender(firstScreen);
       if (res.hasMore) await firstScreen.promise;
       if (stale()) return;
       let pages = 1;
       while (res.hasMore) {
-        const pageStart = performance.now();
+        if (document.hidden) {
+          // 隐藏页冻结 rAF/渲染，续页限速推进（本地搜索/全选仍依赖最终拉满全量）；
+          // sleep 后先查代际：隐藏期若已切组/切域，旧循环立即退出不再发多余请求
+          await new Promise((r) => setTimeout(r, HIDDEN_PAGE_INTERVAL_MS));
+          if (stale()) return;
+        }
         res = await this.bgMsg({
           type: "GET_" + domain.toUpperCase(),
           groupId,
@@ -1690,32 +1345,11 @@ export const services = {
         pages++;
         const pageItems = (res[meta.itemKey] || []).filter((w) => w && w.awemeId);
         if (sort === "authorCount") {
-          store.appendAuthorViewRecord(domain, groupId, pageItems, !res.hasMore, direction, { loadSeq: seq });
+          store.appendAuthorViewRecord(domain, groupId, pageItems, !res.hasMore, direction);
         } else if (ascending) {
           store.prependWorkRecord(domain, groupId, pageItems, !res.hasMore);
         } else {
           store.appendWorkRecord(domain, groupId, pageItems, !res.hasMore);
-        }
-        // P0 单页预算只做观测：开关关闭时不产生额外日志，保持旧行为。
-        if (config.EAGER_LOAD_SCHEDULER) {
-          const pageMs = performance.now() - pageStart;
-          if (pageMs >= config.EAGER_LOAD_PAGE_BUDGET_MS) {
-            console.debug("[DDM] eager page over budget", {
-              domain,
-              groupId,
-              page: pages,
-              loaded: state[domain].length,
-              total,
-              ms: Math.round(pageMs),
-            });
-          }
-        }
-        if (res.hasMore) {
-          await this._eagerLoad.afterPage({
-            seq,
-            page: pages,
-            hasMore: true,
-          });
         }
         if (stale()) return;
       }
@@ -1725,25 +1359,6 @@ export const services = {
         )}ms`,
       );
     } finally {
-      // P1 收尾必须先于 grid-load-idle：后者会触发 StoreSync 补应用，读到未排序 state 会错序。
-      // 只收尾仍属于当前视图的加载：被切域/切组作废的旧 load 保留 pending，等新 load 的
-      // page0 store.set 整体替换（或切作者域后 clearDomainSilent 清理）。不能只信 _gridLoadSeq——
-      // 作者/回顾域加载在递增代际前就 return，切组的新 load 又要等 store.notify 的 rAF 才启动，
-      // 旧循环的 finally 可能先到，把自己的 pending 误送进 domain/group mismatch 分支。
-      try {
-        if (
-          seq &&
-          seq === this._gridLoadSeq &&
-          state.domain === domain &&
-          state.currentGroupId === groupId
-        ) {
-          await store.flushAuthorPendingPages({ loadSeq: seq, reason: "load-finally" });
-        }
-      } catch (err) {
-        // 保留 authorStatePending 标记：state 仍未排序，saved 视图防御性排序会兜底。
-        console.error("[DDM] author pending flush failed:", err);
-      }
-      this._eagerLoad.end(seq);
       this._gridLoadCount--;
       // 全局无在途分页：通知增量收口管线补应用加载期间排队的变化（见 StoreSync.#applyStoreUpserts）
       if (this._gridLoadCount === 0) store.notify("grid-load-idle");

@@ -223,14 +223,27 @@ class FavoriteGuard {
   // 从当前抖音标签页抓一次材料并落库：捕获值优先；缺字段时用同一批
   // private_key / server cert / crypt key 在内存派生补齐，派生值不包含私钥。
   async capture() {
-    const resp = await this.#requestCapture();
+    return this.#ingest(await this.#requestCapture(), { strict: true });
+  }
+
+  // 页面材料就绪主动推送的快照（打开抖音标签页自动刷新）：与 capture 共用
+  // 归一化/派生/落库。材料不完整、或比已落库材料旧（旧标签页延迟推送）时静默忽略。
+  async push(resp) {
+    return this.#ingest(resp || {}, { strict: false });
+  }
+
+  // strict=true：捕获失败按错误上抛（设置页提示/点赞鉴权）；strict=false：推送缺料
+  // 直接返回 null，由下一次页面加载或手动刷新补上。
+  async #ingest(resp, { strict }) {
     const full = parseSignDataFull(resp.signKey);
     if (!full || !full.ticket || !full.tsSign) {
+      if (!strict) return null;
       const err = new Error("NO_SIGN_KEY");
       err.hint = "页面未生成 s_sdk_sign_data_key，请刷新抖音页面后重试";
       throw err;
     }
     if (!resp.dtrait) {
+      if (!strict) return null;
       const err = new Error("NO_DTRAIT");
       err.hint = "页面尚未发出带 dtrait 的请求；请在抖音页面刷新或点赞一次后重试";
       throw err;
@@ -270,12 +283,14 @@ class FavoriteGuard {
       derivedClientCert;
     const certKey = capturedCertKey || stripPublicKeyPrefix(clientCert);
     if (!ecdhKey) {
+      if (!strict) return null;
       const err = new Error("NO_SIGN_KEY");
       err.hint =
         "页面材料缺少 ecdh_key，且无法从 private_key + 服务端证书派生；请刷新抖音页面后重试";
       throw err;
     }
     if (!clientCert && !certKey) {
+      if (!strict) return null;
       const err = new Error("NO_CERT_KEY");
       err.hint =
         "页面未生成 s_sdk_cert_key，且无法从 s_sdk_crypt_sdk 公钥派生；请刷新抖音页面后重试";
@@ -296,6 +311,14 @@ class FavoriteGuard {
     const usedDerived = Object.values(sources).includes("derived");
     const usedCaptured = Object.values(sources).includes("captured");
     const source = usedDerived ? (usedCaptured ? "mixed" : "derived") : "captured";
+
+    // 推送去旧：多标签/延迟推送可能带回旧 dtrait，不能覆盖更新的一次捕获。
+    if (!strict) {
+      const stored = await this.#read();
+      if (this.#usable(stored) && Number(resp.dtraitAt || 0) < Number(stored.dtraitAt || 0)) {
+        return stored;
+      }
+    }
 
     return this.#write({
       ticket: full.ticket,

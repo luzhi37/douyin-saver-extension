@@ -1,33 +1,16 @@
 // ---------- WorksViewModel ----------
 // 搜索/筛选的数据层（自 SearchBar 迁出）：视图缓存、排序、分页模式与页对齐判据。
-// state.works/followings 保持全量，网格与 Detail 统一从本类取列表；VirtualGrid 按 id
+// 作品型三域 state[domain] 按当前分组渐进分页最终拉满该筛选集合全量（支撑本地搜索/全选/K-N），
+// 作者域 state[domain] 由 loadAuthorRecords 按当前 groupId 单发装载（不分页）；网格与 Detail 统一从本类取列表；VirtualGrid 按 id
 // 解析点击，不受过滤影响。视图函数返回共享缓存数组（三段流水线见 #viewCache），
 // 调用方一律只读——不得原地 sort/reverse/push 返回数组，需要变更序自行拷贝。
 
 import { dom, services, state, utils } from "../core.js";
-import { authorKeyOf, buildAuthorRank, compareText, sortSavedAtDesc } from "../../shared/author-sort.js";
+import { authorKeyOf, buildAuthorRank, compareText } from "../../shared/author-sort.js";
+import { authorDisplayStats } from "../../shared/author-status.js";
 
 // 纯数字关键词额外参与 UID 匹配；昵称匹配始终生效（纯数字昵称不得被漏掉）
 const UID_QUERY_RE = /^\d+$/;
-
-// ---------- 归一化字段侧表 ----------
-// 记录对象 → 小写匹配字段惰性缓存：关键词过滤每遍对每条记录做 toLowerCase 的成本
-// （10 万条 × 2 字段 ≈ 20 万次字符串分配/遍）收敛为每条一次。用 WeakMap 而非往记录
-// 上挂字段：记录会经 EXPORT_DATA 原样序列化，挂字段会污染导出 JSON；options 侧内容
-// 更新一律整对象替换（StoreSync），旧对象连同缓存一并失效，无脏读
-const lcMemo = new WeakMap();
-function lcFields(w) {
-  let m = lcMemo.get(w);
-  if (!m) {
-    m = {
-      nick: (w.nickname || "").toLowerCase(),
-      uidLc: w.uid == null ? "" : String(w.uid).toLowerCase(),
-      ak: authorKeyOf(w), // 作者簇键（authorCount 排序口径，与 rank Map / 后台视图同源）
-    };
-    lcMemo.set(w, m);
-  }
-  return m;
-}
 
 const DEFAULT_FILTERS = Object.freeze({
   keyword: "",
@@ -52,7 +35,7 @@ class WorksViewModel {
   // 各段以自身输入签名增量失效：切类型只重算 base 及其后，切排序从缓存 base 重排，
   // 切逆序只翻转一次拷贝。dataVersion（state.dataVersion，写入点自增见 core.js）是数据
   // 侧失效判据，baseSource 引用相等作冗余校验
-  #viewCache = { baseKey: "", baseSource: null, base: null, sortKey: "", sorted: null, viewKey: "", view: null, pendingKey: "" };
+  #viewCache = { baseKey: "", baseSource: null, base: null, sortKey: "", sorted: null, viewKey: "", view: null };
   // authorCount 全库排名缓存：counts/rank 只依赖数据源本身（关键词只决定谁参与展示），
   // 与筛选正交。失效判据必须用 dataVersion（而非 source 引用）——作品域数组经
   // appendWorkRecord/tryHeadInsert/StoreSync 原地变更、引用不变，仅 dataVersion 自增；
@@ -63,8 +46,7 @@ class WorksViewModel {
   // authorCount 写入/切离时由 main.js 注入的整域重载入口（避免数据层反向依赖 app-shell）
   #reloadHandler = null;
 
-  // 作品型三域（works/favorites/collections）与回顾域作品批次共用作品视图；
-  // 回顾域作者批次走作者视图
+  // 作品型三域（works/favorites/collections）共用作品视图，作者型两域走作者视图
   #isWorkRecordDomain() {
     return utils.isWorkRecordDomain();
   }
@@ -89,7 +71,7 @@ class WorksViewModel {
   }
 
   // 当前分页模式：saved 走 keyset（ascending 仅保存时间升序）；authorCount 走后台
-  // 作者视图游标（方向翻转作者簇，不翻转簇内）。回顾域与作者域不参与 authorCount 分页
+  // 作者视图游标（方向翻转作者簇，不翻转簇内）。作者域不参与 authorCount 分页
   fetchPagingMode() {
     if (!utils.isWorkRecordDomain()) {
       return { sort: "saved", direction: "desc", ascending: false };
@@ -169,7 +151,6 @@ class WorksViewModel {
       sorted: null,
       viewKey: "",
       view: null,
-      pendingKey: "",
     };
     this.#rankCache = { version: -1, source: null, rank: null };
   }
@@ -216,17 +197,6 @@ class WorksViewModel {
       c.baseKey = baseKey;
       c.baseSource = source;
       c.sortKey = "";
-      c.pendingKey = "";
-    }
-    // P1 加载期 state[domain] 只保证集合完整、不保证 savedAt 序；正常路径由 SearchBar
-    // 的“加载中切排序 → reload”守卫避免。这里只做异常路径防御，防止 saved 视图错序。
-    if (state.authorStatePending && s.sort === "saved") {
-      const pendingKey = `${baseKey}|pending-saved`;
-      if (c.pendingKey !== pendingKey) {
-        console.warn("[DDM] saved view while author pending; sorting copy");
-        c.base = sortSavedAtDesc(c.base);
-        c.pendingKey = pendingKey;
-      }
     }
     // authorCount 的内部次序含方向（作品数升/降）与固定的二级序（发布时间恒从新到旧），
     // 方向必须并入 sortKey 触发重排；其余排序键的方向仍由 view 段整体翻转
@@ -247,8 +217,8 @@ class WorksViewModel {
     return c.view;
   }
 
-  // base 段：关键词 + 类型两层过滤（匹配字段走 lcFields 惰性缓存；昵称子串始终
-  // 参与，纯数字关键词额外按作者 uid 匹配，行为与搜索栏提示文案严格对齐）
+  // base 段：关键词 + 类型两层过滤（匹配字段每次现算；昵称子串始终参与，
+  // 纯数字关键词额外按作者 uid 匹配，行为与搜索栏提示文案严格对齐）
   #filterWorkRecord(source, kw) {
     const s = this.filters;
     let list = source;
@@ -265,9 +235,10 @@ class WorksViewModel {
     if (kw) {
       // 昵称子串匹配始终生效（纯数字昵称同样可搜）；纯数字关键词额外按作者 UID
       // 精确匹配（uid 约 19 位纯数字；作品 awemeId 不参与任何关键词匹配）
-      const m = lcFields(w);
-      const nickHit = m.nick.includes(kw);
-      if (!nickHit && !(UID_QUERY_RE.test(kw) && m.uidLc === kw)) return false;
+      const nickHit = (w.nickname || "").toLowerCase().includes(kw);
+      if (!nickHit && !(UID_QUERY_RE.test(kw) && String(w.uid ?? "").toLowerCase() === kw)) {
+        return false;
+      }
     }
     if (this.#isWorkRecordDomain() && s.workType !== "all") {
       // 类型下拉（全部/视频/图集，默认全部）：formatWork 保证 type 只有两值
@@ -288,10 +259,9 @@ class WorksViewModel {
     // decorate-sort-undecorate：比较键预计算成并行数组，消掉 comparator 内逐对比较的
     // 重复字符串拼接与 Map 查找（万级列表排序的主要开销）
     const dec = base.map((w) => {
-      const m = lcFields(w);
       return {
         w,
-        r: rank.get(m.ak) ?? 0,
+        r: rank.get(authorKeyOf(w)) ?? 0,
         t: Number(w.createTime) || 0,
         sa: Number(w.savedAt) || 0,
         id: String(w.awemeId ?? ""),
@@ -326,7 +296,7 @@ class WorksViewModel {
     }
     const counts = new Map();
     for (const w of source) {
-      const key = lcFields(w).ak;
+      const key = authorKeyOf(w);
       counts.set(key, (counts.get(key) || 0) + 1);
     }
     const rank = buildAuthorRank(counts);
@@ -346,9 +316,9 @@ class WorksViewModel {
       // 无关键词也须拷贝后再排序，不得原地改动 state[domain]
       c.base = kw
         ? source.filter((f) => {
-            const m = lcFields(f);
             // 昵称子串始终参与；纯数字关键词额外按 uid 子串（作者域无作品 ID 维度）
-            return m.nick.includes(kw) || (UID_QUERY_RE.test(kw) && m.uidLc.includes(kw));
+            const nickHit = (f.nickname || "").toLowerCase().includes(kw);
+            return nickHit || (UID_QUERY_RE.test(kw) && String(f.uid ?? "").toLowerCase().includes(kw));
           })
         : [...source];
       c.baseKey = baseKey;
@@ -357,8 +327,9 @@ class WorksViewModel {
     }
     const sortKey = `${baseKey}|${s.followingsSort}`;
     if (c.sortKey !== sortKey) {
-      // 作者域可选排序字段：作品数（未校准占位 0 自然沉底）/ 保存时间 savedAt（入库/列表序戳）/
-      // 更新日期 lastUpdateAt（未校准 0 沉底）；同值按 uid 定序保证稳定。
+      // 作者域可选排序字段：作品数 / 保存时间 savedAt（入库/列表序戳）/ 更新日期 lastUpdateAt；
+      // 作品数/更新日期按展示口径（账号级不可见记为 0，升序与未校准作者一起浮到最前）；
+      // 同值按 uid 定序保证稳定。
       // 必须拷贝后排序、不得原地 sort base：refreshGridView 以「引用恒等 ⇒ 内容恒等」
       // 跳过重渲，原地排序会让 sorted/view 与上次渲染数组同引用（内容却已变），切排序键
       // 被误判无变化而跳过重渲；拷贝成本 O(n) 远低于排序
@@ -368,12 +339,18 @@ class WorksViewModel {
           : s.followingsSort === "saved"
             ? "savedAt"
             : "awemeCount";
-      const decorated = c.base.map((author, i) => ({
-        author,
-        i,
-        count: Number(author[field]) || 0,
-        uid: String(author.uid ?? ""),
-      }));
+      const decorated = c.base.map((author, i) => {
+        const raw =
+          field === "awemeCount" || field === "lastUpdateAt"
+            ? authorDisplayStats(author)[field]
+            : Number(author[field]) || 0;
+        return {
+          author,
+          i,
+          count: raw,
+          uid: String(author.uid ?? ""),
+        };
+      });
       decorated.sort(
         (a, b) => b.count - a.count || compareText(a.uid, b.uid) || a.i - b.i,
       );

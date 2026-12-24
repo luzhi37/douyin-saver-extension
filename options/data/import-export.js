@@ -5,6 +5,12 @@ import { gridRegistry } from '../grids/grid-registry.js';
 import { groups } from './groups.js';
 import { appShell } from '../components/app-shell.js';
 import { taskDock } from '../components/task-dock.js';
+import {
+  loadOutputDirHandle,
+  queryDirPermission,
+  requestDirPermission,
+  writePartsToDir,
+} from '../../shared/output-dir.js';
 
 // 备份矩阵的列（动作）单一来源：列序即 UI 自上而下（导出 → 导入 → 重置），按钮文案由「域名 + 动作」拼成
 const IO_ACTIONS = [
@@ -17,7 +23,7 @@ const IO_ACTIONS = [
 // 数据管理页（设置弹窗「数据管理」视图，2026-11-29 由原「维护」弹窗并入、2026-12-01 改按概念稿
 // 重排为数据表）：五域（作品/关注/点赞/收藏/候选）× 三动作（导出/导入/重置）聚合为
 // 表头（数据域/导出/导入/重置）+ 5 行（每行一个域、行内三个文字动作按钮），显式指定目标域
-// 不随当前域自适应。回顾域只存批次引用，不参与备份。导入经隐藏
+// 不随当前域自适应。导入经隐藏
 // #fileInput 选档，目标域在点击按钮时记入 #pendingImportDomain、change 事件到达时取回；
 // 重置确认/进度弹窗经 pushDialog 叠于设置弹窗之上，关闭即回到设置面板。
 // 导入分两路：作者域同步弹窗流程；作品型三域落库阶段登记任务坞（importData 长任务）。
@@ -33,7 +39,7 @@ class ImportExport {
     const matrix = root.querySelector("#ioMatrix");
     if (!matrix) return;
     const domains = Object.entries(config.DOMAINS_META).filter(
-      // 回顾域只存批次引用，不参与导出/导入/重置
+      // 只列可导出/导入/重置的域（域能力位 canImportExport）
       ([, meta]) => meta.canImportExport !== false,
     );
     if (domains.length === 0) return;
@@ -52,7 +58,7 @@ class ImportExport {
       }
       matrix.appendChild(row);
     }
-    // 整域导入/重置与同域同步任务互斥（background 同样返回 BUSY 兜底）
+    // 整域导入/重置与同域任务互斥（background 同样返回 BUSY 兜底）
     for (const btn of matrix.querySelectorAll('[data-io="import"], [data-io="reset"]')) {
       if (!taskDock.isDomainBusy(btn.dataset.domain)) continue;
       btn.disabled = true;
@@ -62,11 +68,13 @@ class ImportExport {
       if (!btn) return;
       if (btn.dataset.io === "export") this.handleExport(btn.dataset.domain);
       else if (btn.dataset.io === "reset") this.handleReset(btn.dataset.domain);
-      else this.#pickImportFile(btn.dataset.domain);
+      else this.pickImportFile(btn.dataset.domain);
     });
   }
 
-  #pickImportFile(domain) {
+  // 选档导入入口：目标域记入 #pendingImportDomain，change 事件到达时取回。
+  // 丢库提醒浮层的「导入备份」（backup-notice.js）与数据管理页的「导入」共用
+  pickImportFile(domain) {
     this.#pendingImportDomain = domain;
     dom.fileInput.click();
   }
@@ -74,7 +82,7 @@ class ImportExport {
   // 重置目标域：确认/进度/结果层叠于设置弹窗之上，关闭后回到设置面板继续操作
   handleReset(domain) {
     if (taskDock.isDomainBusy(domain)) {
-      dialog.showToast("同步任务运行中，暂不能重置该域", "error");
+      dialog.showToast("该域任务运行中，暂不能重置该域", "error");
       return;
     }
     const domainName = config.DOMAINS_META[domain].label;
@@ -88,7 +96,7 @@ class ImportExport {
       task: async () => {
         const res = await services.bgMsg({ type: "RESET_DOMAIN", domain });
         if (!res || res.ok !== true) {
-          throw new Error(res?.error === "BUSY" ? "同步任务运行中，暂不能重置该域" : res?.error || "未知错误");
+          throw new Error(res?.error === "BUSY" ? "该域任务运行中，暂不能重置该域" : res?.error || "未知错误");
         }
         state.selectedIds.clear();
         store.set("batchMode", false);
@@ -110,7 +118,7 @@ class ImportExport {
     this.#pendingImportDomain = "";
     if (!domain) return;
     if (taskDock.isDomainBusy(domain)) {
-      dialog.showToast("同步任务运行中，暂不能导入该域", "error");
+      dialog.showToast("该域任务运行中，暂不能导入该域", "error");
       return;
     }
     if (config.AUTHOR_RECORD_DOMAINS.includes(domain)) return this.#importAuthorDomain(file, domain);
@@ -119,10 +127,12 @@ class ImportExport {
 
   // 文件全文直发 background：主线程不再 JSON.parse 大文件、解析结果不再全量对象
   // clone 过消息通道（字符串 clone 是 memcpy 级）；解析与校验在 SW 侧完成。
-  // 单条消息硬上限 64MiB——超阈值文件切片分块上行（SW 缓冲拼回后走既有 import()，
-  // 末块响应即任务 ack）。作品域带 taskId；作者域无 taskId，保持同步响应。
+  // 自动备份是 gzip 压缩的 JSON（.json.gz）：按 gzip 魔数识别后在这里用原生
+  // DecompressionStream 解压回 JSON 文本，后续与手动导出的 .json 走完全同一条管线。
+  // 单条消息硬上限 64MiB——超阈值文件（按解压后的字符数判定）切片分块上行（SW 缓冲拼回后
+  // 走既有 import()，末块响应即任务 ack）。作品域带 taskId；作者域无 taskId，保持同步响应。
   async #readAndSend(file, domain, taskId) {
-    const raw = await file.text();
+    const raw = await this.#readImportText(file);
     if (raw.length > config.IMPORT_TRANSFER_THRESHOLD) {
       return this.#sendImportChunks(raw, domain, taskId);
     }
@@ -131,6 +141,19 @@ class ImportExport {
     const msg = { type: "IMPORT_DATA", text: raw, domain };
     if (taskId) msg.taskId = taskId;
     return services.bgMsg(msg);
+  }
+
+  // 读取导入文件全文：普通 JSON 直接读文本；gzip 文件（自动备份 .json.gz）解压回 JSON 文本。
+  // 以魔数 1F 8B 判定而非扩展名——文件被改名/来源不同也照样识别
+  async #readImportText(file) {
+    const head = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+    if (head[0] !== 0x1f || head[1] !== 0x8b) return file.text();
+    try {
+      const stream = file.stream().pipeThrough(new DecompressionStream("gzip"));
+      return await new Response(stream).text();
+    } catch (err) {
+      throw new Error("压缩备份解压失败（文件可能已损坏）：" + (err?.message || err));
+    }
   }
 
   // 作者域导入：单遍 mergeAndSaveAuthors 秒级完成、无分块/暂停点，保持同步弹窗流程
@@ -193,7 +216,7 @@ class ImportExport {
 
   // 导入错误码 → 用户文案（前置校验职责在 background，专用错误码统一在此映射）
   #importErrorText(domain, error) {
-    if (error === "BUSY") return "同步任务运行中，暂不能导入该域";
+    if (error === "BUSY") return "该域任务运行中，暂不能导入该域";
     if (error === "QUEUE_FULL") return "任务队列已满，请稍后重试";
     const expected = config.DOMAINS_META[domain].label + "数据";
     const messages = {
@@ -280,6 +303,12 @@ class ImportExport {
       },
     });
     try {
+      // 输出目录：选了自定义目录就直接写进该目录（与自动备份同一目录）；未选择仍走浏览器下载
+      const dir = await this.#resolveExportDir();
+      if (dir.error) {
+        taskDock.onDone({ taskId, ok: false, error: dir.error, processed: 0, total: 0 });
+        return;
+      }
       // 会话式分块拉取：单条消息硬上限 64MiB——EXPORT_DATA 只回键快照会话 + header/footer，
       // EXPORT_CHUNK 逐块拉记录文本，options 顺序拼接成 Blob（格式知识留在 SW，
       // 不解析不 stringify；空域 total=0 时循环自然跳过，header+footer 即完整文件）
@@ -313,20 +342,49 @@ class ImportExport {
       parts.push(start.footer);
       const dateStr = new Date().toLocaleDateString("zh-CN").replace(/\//g, "-");
       const filename = `${domain}-${dateStr}.json`;
-      const blob = new Blob(parts, { type: "application/json" });
-      parts.length = 0; // Blob 已持有数据，释放分块字符串数组引用
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.click();
-      // 延迟 revoke（对齐 detail.triggerDownload）：同步 revoke 在大文件下载启动前
-      // 撤源可能截断下载
-      setTimeout(() => URL.revokeObjectURL(url), config.BLOB_REVOKE_DELAY);
+      if (dir.handle) {
+        // 自定义输出目录：同名覆盖（与自动备份共用目录，备份文件带「备份-」前缀互不冲突）
+        await writePartsToDir(dir.handle, filename, parts);
+        parts.length = 0;
+      } else {
+        const blob = new Blob(parts, { type: "application/json" });
+        parts.length = 0; // Blob 已持有数据，释放分块字符串数组引用
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        a.click();
+        // 延迟 revoke（对齐 detail.triggerDownload）：同步 revoke 在大文件下载启动前
+        // 撤源可能截断下载
+        setTimeout(() => URL.revokeObjectURL(url), config.BLOB_REVOKE_DELAY);
+      }
       taskDock.onDone({ taskId, ok: true, processed: start.total, total: start.total, filename });
     } catch (err) {
       taskDock.onDone({ taskId, ok: false, error: "导出失败: " + (err.message || String(err)) });
     }
+  }
+
+  // 导出落点：未选自定义目录 → { handle: null }（浏览器下载）；已选目录但权限失效时在
+  // 点击手势内请求授权（导出按钮刚被点击），拒绝或失败给出明确错误，不静默改写去下载目录
+  async #resolveExportDir() {
+    let handle = null;
+    try {
+      handle = await loadOutputDirHandle();
+    } catch (err) {
+      return { handle: null, error: "导出失败: 读取输出目录失败：" + (err?.message || String(err)) };
+    }
+    if (!handle) return { handle: null };
+    let permission = await queryDirPermission(handle);
+    if (permission !== "granted") {
+      permission = await requestDirPermission(handle);
+    }
+    if (permission !== "granted") {
+      return {
+        handle: null,
+        error: "导出失败: 输出目录未授权，请在设置 → 数据管理 → 输出目录 中授权或恢复默认",
+      };
+    }
+    return { handle };
   }
 }
 

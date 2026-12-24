@@ -24,44 +24,36 @@ body {
   font-size: var(--dy-fs-body);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-  /* 两行（顶栏 + 主体）× 三列（左导航轨 + 主列 + 右侧作品栏坞）。
-     2026-12-08：顶栏自「通栏」改为「左轨 + 主列」两列（1 / 3），右侧作品栏坞独占第三列、
-     跨顶栏与主体两行——作品栏与分割条自此从视口顶端贯穿到底，顶栏止于其左缘；
-     左导航轨仍只占第二行（顶栏下缘起）。
-     首列取 --rail-live-width（固定 48：纯图标收起态，不提供展开）；
-     第三列为 auto：宽度由坞内「6px 分割条 + 侧栏自身 inline 宽」撑出，收起时坞整体
-     display:none、第三列塌到 0（顶栏随之铺到窗口右缘） */
+  /* 两行（顶栏 + 主体）× 两列（主列 + 右侧作品栏坞）。左侧导航轨已整合进顶栏
+     （域切换在顶栏左端，任务与设置在顶栏右端）；右侧作品栏坞仍独占第 2 列、
+     跨顶栏与主体两行，从视口顶端贯穿到底；收起时整坞 display:none、第 2 列塌到 0，
+     顶栏随之铺到窗口右缘 */
   display: grid;
-  grid-template-columns: var(--rail-live-width) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto minmax(0, 1fr);
 }
 
 #topBar {
-  grid-column: 1 / 3;
+  grid-column: 1;
   grid-row: 1;
 }
 
 #appBody {
-  grid-column: 2;
-  grid-row: 2;
-}
-
-.nav-rail {
   grid-column: 1;
   grid-row: 2;
 }
 
-/* 右侧作品栏坞：第三列、跨两行（自视口顶端到底部）。内部仍是「分割条 + 面板」的
+/* 右侧作品栏坞：第二列、跨两行（自视口顶端到底部）。内部仍是「分割条 + 面板」的
    flex 兄弟结构，侧栏宽度/拖拽/点击切换逻辑与旧 content-row 内完全一致 */
 .right-dock {
-  grid-column: 3;
+  grid-column: 2;
   grid-row: 1 / -1;
   display: flex;
   min-width: 0;
   min-height: 0;
 }
 
-/* 收起态（侧栏宽 0）：整坞不占位，第三列归 0——顶栏因此铺满到窗口右缘，
+/* 收起态（侧栏宽 0）：整坞不占位，第二列归 0——顶栏因此铺满到窗口右缘，
    不留 6px 空白缝。分割条在收起态本就不提供拖拽展开（展开只经显式入口），
    随坞一起隐藏不损失任何手势 */
 .right-dock:has(> .sidebar.sidebar-zero) {
@@ -131,7 +123,7 @@ optgroup {
   --ui-ink-72: rgba(0, 0, 0, 0.72);
   --ui-ink-90: rgba(0, 0, 0, 0.9);
 
-  /* 几何：控件 32、左侧图标轨固定 60、圆角 6/8/10/12/16。
+  /* 几何：控件 32、圆角 8。
      2026-12-05 曾整体抬一档（52/36/34）去补 90% 缩放的物理尺寸；2026-12-08 起改为
      「紧凑档」：条高 48（= 8 + 32 + 8）、图标按钮 32（= --ui-bar-row，跟随条高自动推导）、
      工具条左右 12、大控件 32。全部落在 4pt 网格内，等于 macOS 大工具栏 + 桌面指针尺寸，
@@ -142,17 +134,14 @@ optgroup {
   --ui-bar-row: calc(var(--ui-bar-h) - var(--ui-bar-pad) * 2);
   --ui-ctl-h: 32px;
   --ui-ctl-h-lg: 32px;
-  --ui-icon: 22px;
-  /* 导航轨 48 = 8 + 32 + 8：2026-12-08 由 60（14+32+14）收到 48，与顶栏 48 高的
-     「8 + 按钮 + 8」完全同构——左轨左右留白与顶栏上下留白从此都是 8px，
-     消除「竖条比横条松」的观感差。按钮仍在轨内水平居中（48 − 32 = 16，两侧各 8） */
-  --ui-rail-w-collapsed: 48px;
-  /* 圆角刻度：6/8/10/12/16 五档；0（直角）、50%（正圆）、999（胶囊）属形状例外，不参与刻度 */
-  --ui-r-sm: 6px;
-  --ui-r-md: 8px;
-  --ui-r-lg: 10px;
-  --ui-r-xl: 12px;
-  --ui-r-2xl: 16px;
+  /* 图标刻度：16 / 24（控件）+ 32 / 48（图示），2026-12-13 删去 12/14/18/20/22 五档；
+     16 极小件（设置抽屉菜单、侧栏卡片底栏动作、勾选、折叠箭头、搜索作用域），24 其余控件 */
+  --ui-icon: 24px;
+  /* 圆角：全站单一 8px（2026-12-13 由 6/8/10/12/16 五档收为一档）。
+     例外：正圆 50% 给详情层返回 / 左右 / 上下 / 点赞收藏入库 / 右缘作者头像，作者卡头像与首字占位，以及空态图示底板；
+     0（直角）与 inherit 同理，都不参与刻度 */
+  --ui-radius: 8px;
+  --ui-radius-circle: 50%;
 
   /* 兼容层：旧原语名 → Apple 语义（消费点零改动） */
   --dy-c-bg-0: var(--ui-bg-canvas);
@@ -209,29 +198,23 @@ optgroup {
     "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --ui-font-mono: "SF Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 
-  /* 字号（6 档角色阶梯，2026-12-09 收敛；桌面按 macOS 文本样式：
-     正文 13pt、下限 10pt，1pt≈1px）。新增 UI 只准用这 6 个 token，
-     禁止再写 px 字号；18px 仅 .following-avatar-fallback 头像首字例外 */
-  --dy-fs-title: 17px;    /* Title 2：页面 / 弹窗标题 */
-  --dy-fs-section: 15px;  /* Title 3：分区 / 空态 / 设置侧栏标题 */
+  /* 字号（2 档角色阶梯，Apple macOS 文本样式：正文 13pt、下限 13pt，1pt≈1px）：
+     Title 15 / Body 13（2026-12-13 删除 Title 2 17 档，页面/弹窗标题与设置头统一用 Title 15）。
+     新增 UI 只准用这 2 个 token，禁止再写 px 字号；18px 仅 .following-avatar-fallback
+     头像首字例外。行高与字号成对，供逐块挂载 */
+  --dy-fs-title-3: 15px;  /* Title：页面 / 弹窗 / 分区 / 空态 / 设置侧栏标题 */
   --dy-fs-body: 13px;     /* Body：正文 / 控件 / 列表 / 行 */
-  --dy-fs-meta: 12px;     /* Callout：元信息 / 单位 / 计数 */
-  --dy-fs-caption: 11px;  /* Subheadline：日期 / 角标 / 状态 */
-  --dy-fs-footnote: 10px; /* Footnote：脚注 / 最小辅助 */
 
-  /* 间距（7 档） */
+  --dy-lh-title-3: 20px;
+  --dy-lh-body: 18px;
+
+  /* 间距（6 档） */
   --dy-sp-2: 2px;
   --dy-sp-4: 4px;
   --dy-sp-6: 6px;
   --dy-sp-8: 8px;
   --dy-sp-10: 10px;
   --dy-sp-12: 12px;
-  --dy-sp-16: 16px;
-
-  /* 圆角兼容别名（刻度见 --ui-r-*） */
-  --dy-r-6: 6px;
-  --dy-r-12: 12px;
-  --dy-r-pill: 999px; /* 胶囊形状，非刻度 */
 
   /* 动效（1 档 + 面板入场曲线） */
   --dy-t-100: 0.12s cubic-bezier(0.25, 0.1, 0.25, 1);
@@ -319,15 +302,10 @@ optgroup {
   --dy-text-muted: var(--dy-c-text-3);
   --dy-border: var(--dy-c-border-1);
   --dy-border-light: var(--dy-c-border-2);
-  --dy-radius-sm: var(--ui-r-sm);
-  --dy-radius: var(--ui-r-md);
-  --dy-radius-lg: var(--ui-r-lg);
   /* 控制条几何（五区同一套）：48 = 上下 8px 内边距 + 32px 内容行；横向内边距 12px */
   --dy-bar-h: var(--ui-bar-h);
   --dy-bar-pad: var(--ui-bar-pad);
   --dy-bar-pad-x: var(--ui-bar-pad-x);
-  /* 左侧导航轨固定收起态宽度：body 网格首列、批量条居中补偿都按此值 */
-  --rail-live-width: var(--ui-rail-w-collapsed);
   /* 控制条内容行 = 48 − 8×2 = 32px；图标按钮与行同高同宽 */
   --dy-bar-row: var(--ui-bar-row);
   --dy-icon-btn-size: var(--ui-bar-row);
@@ -410,11 +388,10 @@ optgroup {
   to { transform: rotate(360deg); }
 }
 
-/* ===== 顶栏（单行工具区：域名标识 → 搜索控件组 → 域特定控件组；
-   分组按钮组已迁入网格视窗顶部 #groupBar（2026-12-04） =====
-   宽度不足时按 DOM 顺序折行（两行/三行），行内控件统一控制条内容行高（--dy-bar-row）；
-   底边线把顶栏与其下的左导航轨/网格画布分开。2026-12-08 起顶栏止于右侧作品栏坞左缘
-   （body 网格 1 / 3），右侧作品栏开合会改变顶栏可用宽 */
+/* ===== 顶栏（左：域切换按钮组 + 当前域名；右：搜索/类型/排序/批量/工具控件簇
+   紧接任务 / 设置按钮，整体靠右对齐）。顶栏自身不换行，域切换恒左、任务与设置恒右；
+   空间不足时右侧控件簇内部折行。顶栏止于右侧作品栏坞左缘（body 网格第 1 列），
+   右侧作品栏开合会改变顶栏可用宽 ===== */
 #topBar {
   position: sticky;
   top: 0;
@@ -422,33 +399,28 @@ optgroup {
   right: 0;
   min-height: var(--dy-bar-h);
   background: #1a1b26;
-  /* 五区统一内边距：上下 8px（8 + 32 + 8 = --dy-bar-h 48px）；左右 12px
-     （顶栏/组别栏/侧栏头/详情底栏同距）。顶栏自视口左缘起铺（左轨之上），
-     域名标识内容起点即左侧 12px，不再叠加左轨宽度 */
+  /* 五区统一内边距：上下 8px（8 + 32 + 8 = --dy-bar-h 48px）；左右 12px */
   padding: var(--dy-bar-pad) var(--dy-bar-pad-x);
-  gap: 6px 8px;
-  flex-wrap: wrap;
-  /* 余量落在面包屑与控件簇之间（与「面包屑吸收余量」同视觉），
-     但先让控件簇按 grow 长到 max-width，再分配剩余空白 */
-  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
   z-index: 100;
   /* 底边线画在盒内（inset 阴影不占布局）：48px 总高 = 8 + 32 + 8，与其余四区严格同高；
      外边框会把顶栏顶成 49px */
   box-shadow: inset 0 -1px 0 var(--dy-w-08);
 }
 
-/* 顶栏首项是域名标识；窄窗时先收缩 */
+.topbar-domain {
+  flex: 0 0 auto;
+  gap: 8px;
+}
 
-/* 域名标识：顶栏左侧只读域文本（`作品` / `点赞` / …，2026-12-08 起只留域名，
-   分隔符与组别名已移除——组别名由网格视窗顶部的分组标签承载）；
-   由 Groups.updateBreadcrumb() 在域切换时写入。
-   只占内容宽、不再吸收行内余量：余量交给 #topBar 的 space-between，
-   好让控件簇先长到自身上限、搜索框在窄窗里尽量少被压窄 */
+/* 顶栏左侧当前域名标识：只读域文本（`作品` / `点赞` / …，组别名由分组标签承载）；
+   由 Groups.updateBreadcrumb() 在域切换时写入；窄窗（<640px）隐藏 */
 .domain-crumb {
   display: flex;
   align-items: center;
   gap: var(--dy-sp-6);
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   height: var(--dy-bar-row);
   font-size: var(--dy-fs-body);
@@ -461,8 +433,14 @@ optgroup {
   flex: 0 0 auto;
 }
 
+@media (max-width: 640px) {
+  .domain-crumb {
+    display: none;
+  }
+}
+
 /* 网格视窗顶部组别条（#groupBar）：网格画布内的第一行，固定不随网格滚动；
-   管理分组图标钮 + 分组标签滚动条（管理分组在左、标签条在右）。回顾域无分组语义，整条隐藏。
+   管理分组图标钮 + 分组标签滚动条（管理分组在左、标签条在右）。
    与顶栏/侧栏头/详情底栏同高同距：48px、上下 8px、左右 12px */
 .group-bar {
   display: flex;
@@ -471,10 +449,6 @@ optgroup {
   min-width: 0;
   min-height: var(--dy-bar-h);
   padding: var(--dy-bar-pad) var(--dy-bar-pad-x);
-}
-
-body[data-domain="review"] .group-bar {
-  display: none;
 }
 
 /* 分组选择器：横向容纳「管理分组图标钮 + 标签滚动条」；图标钮在左侧、滚动区之外，
@@ -490,50 +464,6 @@ body[data-domain="review"] .group-bar {
   position: relative;
 }
 
-/* 回顾来源/数量配置：回顾域位于域/组别面包屑之后，变更即持久化 */
-#sbReviewFilters {
-  display: none;
-  align-items: center;
-  flex: 1 1 auto;
-  gap: var(--dy-sp-16);
-  min-width: 0;
-}
-
-body[data-domain="review"] #sbReviewFilters {
-  display: flex;
-}
-
-/* 回顾来源/数量配置（顶栏回顾域控件）：两组按内容取宽、左对齐紧挨 */
-.review-config-item {
-  display: flex;
-  align-items: center;
-  gap: var(--dy-sp-8);
-  min-width: 0;
-}
-
-.review-config-item .bf-label {
-  min-width: auto;
-}
-
-#sbReviewFilters .review-count-field {
-  flex: 0 0 84px;
-  width: 84px;
-  height: var(--dy-bar-row);
-}
-
-/* 回顾域随机入口：与同行控件同为控制条内容行高 */
-#sbReviewFilters .review-random-btn {
-  height: var(--dy-bar-row);
-  font-size: var(--dy-fs-body);
-}
-
-/* 数量输入只保留键入/步进语义，隐藏原生上下箭头（与设置面板内的运行参数一致） */
-#sbReviewFilters input[type="number"]::-webkit-inner-spin-button,
-#sbReviewFilters input[type="number"]::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
 .group-tabs {
   display: flex;
   /* 按标签内容取自然宽（放不下才收缩横向滚动）：管理分组图标钮在左，标签条紧贴按钮右缘。
@@ -546,9 +476,9 @@ body[data-domain="review"] #sbReviewFilters {
      同一容器内的分段控件——固定分组（全部/未分组）是轨道上的纯文本「范围标签」，
      用户分组不带实体底，激活滑块是容器内唯一填充；与左侧「管理分组」图标钮
      （容器外动作按钮）拉开「容器内筛选 vs 容器外动作」的层级。
-     padding 3px 与 .group-slider 的 top/bottom 内缩保持同步 */
-  padding: 3px;
-  border-radius: var(--dy-radius);
+     padding 2px 与 .group-slider 的 top/bottom 内缩保持同步 */
+  padding: 2px;
+  border-radius: var(--ui-radius);
   background: var(--dy-w-04);
   /* 滚动条不得占用布局高度：全局 * 的 scrollbar-color 会让新 Chromium 忽略下方
      ::-webkit-scrollbar{display:none}，横滚条回退为占位经典滚动条——条内横向滚动区
@@ -578,11 +508,11 @@ body[data-domain="review"] #sbReviewFilters {
    滑块在滚动条内部，随内容滚动/遮罩渐隐天然一致 */
 .group-slider {
   position: absolute;
-  top: 3px;
-  bottom: 3px;
+  top: 2px;
+  bottom: 2px;
   left: 0;
   width: 0;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   background: var(--dy-w-12);
   transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), width 0.25s;
   pointer-events: none;
@@ -614,10 +544,10 @@ body[data-domain="review"] #sbReviewFilters {
   justify-content: center;
   padding: 6px 12px;
   font-size: var(--dy-fs-body);
-  /* 16px 行盒：6 + 16 + 6 = 28，外层滚动条 padding 3×2 = 34 = 控制条内容行；
+  /* 16px 行盒：6 + 16 + 6 = 28，外层轨道 padding 2×2 = 32 = 控件高；
      默认 normal 行高会多出 1px，把组别栏顶成 45px */
   line-height: 16px;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   cursor: pointer;
   white-space: nowrap;
   color: var(--dy-text-secondary);
@@ -646,7 +576,7 @@ body[data-domain="review"] #sbReviewFilters {
 .group-tab-count {
   margin-left: 5px;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   transition: var(--dy-t-color);
@@ -687,26 +617,21 @@ body[data-domain="review"] #sbReviewFilters {
   color: var(--dy-w-55);
 }
 
-/* 控件簇：搜索 + 域筛选作为一个整体参与顶栏折行。
-   窄窗放不下时整簇落到下一行（首行只剩域/组别面包屑），不会出现
-   「搜索占第一行、筛选被挤到第二行」的割裂布局；簇内过窄时再允许
-   搜索与尾部簇二次换行。面包屑 flex:1 吸收行内余量，把控件簇推到顶栏右端；
-   控件簇换行时面包屑独占首行、控件簇从次行左端起排。
-   折行基准取单行最小宽 352px（搜索下限 120 + 间距 8 + 尾部 224），不用 auto：
-   flex 先按基准判行、再允许收缩，auto 按 max-content（搜索上限 240 + 尾部）
-   判行，搜索框还没机会从 240 压向 120 就整簇提前折行；352px 把顶栏单行下限
-   从窗口 ~630px 压到 ~510px，max-width:max-content 保证宽屏仍收到 240 上限 */
+/* 右侧控件簇：搜索 + 类型/排序/批量/工具靠右对齐（margin-left:auto 吸收余量），
+   与最右「任务 / 设置」按钮组成右端控件区。顶栏自身 nowrap（域切换恒左、任务与设置
+   恒右），空间不足时控件簇内部在「搜索场」与「尾部筛选簇」之间折行 */
 .topbar-controls {
   display: flex;
   align-items: center;
   gap: var(--dy-sp-8);
-  flex: 1 1 352px;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: max-content;
+  margin-left: auto;
   flex-wrap: wrap;
 }
 
-/* 右侧尾部簇：域筛选作为整体参与折行；批量开关 `#btnBatch` 恒居簇末（全域可用） */
+/* 右侧尾部簇：域筛选 + 批量 + 工具菜单作为整体参与折行 */
 .topbar-tail {
   display: flex;
   align-items: center;
@@ -714,25 +639,25 @@ body[data-domain="review"] #sbReviewFilters {
   flex: 0 0 auto;
 }
 
-/* 顶栏纯图标入口（批量开关 / 管理分组）：外观完全由「控制条纯图标按钮」统一规则提供
-   （34×34、透明常驻、w-08 悬浮、w-16 选中），此处不再保留实心胶囊皮相。
-   下拉触发器 `.sb-scope` 仍是低一档的 w-08 填充 + 500 字重、无描边，读作选择器，
-   与按键天然分档；批量激活态由 body.batch-mode #btnBatch 品牌色高亮（见批量模式规则区） */
+/* 顶栏纯图标入口（批量开关 / 管理分组 / 类型 / 排序）：外观完全由「控制条纯图标按钮」
+   统一规则提供（32×32、透明常驻、w-08 悬浮、w-16 选中），不留实心胶囊皮相。
+   2026-12-15 起类型/排序也收为图标触发器（.sb-scope--icon，值只进 aria-label）；
+   批量激活态由 body.batch-mode #btnBatch 品牌色高亮（见批量模式规则区） */
 
-/* 顶栏同行控件统一高度：类型/排序下拉、搜索输入框（与控制条内容行同高） */
+/* 顶栏同行控件统一高度：类型/排序图标触发器、搜索输入框（与控制条内容行同高） */
 #topBar .sb-scope,
 #topBar .sb-field {
   height: var(--dy-bar-row);
 }
 
 /* 批量底部工具条：操作对象是内容，操作条贴着主内容区底缘；批量入口在顶栏尾部。
-   left:50% + transform 计入左侧导航轨实时宽 / --sidebar-live-width / 6px 分割条，
-   侧边作品栏开合后自动落在主网格中心；width:max-content 防窄窗 shrink-to-fit 折行 */
+   left:50% + transform 计入右侧作品栏宽 / 6px 分割条，侧边作品栏开合后自动落在主网格中心；
+   width:max-content 防窄窗 shrink-to-fit 折行 */
 .batch-bar {
   display: none;
   position: fixed;
   bottom: 22px;
-  /* 以视口中心为布局基准，再用 transform 修正左侧导航轨/侧栏宽度：
+  /* 以视口中心为布局基准，再用 transform 修正右侧作品栏宽度：
      布局可用宽度是整条视口，窄窗下不会因 left 偏移而被压缩提前换行 */
   left: 50%;
   z-index: 90;
@@ -741,17 +666,16 @@ body[data-domain="review"] #sbReviewFilters {
   flex-wrap: wrap;
   gap: var(--dy-sp-4);
   width: max-content;
-  max-width: calc(100vw - var(--rail-live-width, 48px) - var(--sidebar-live-width, 0px) - 24px);
+  max-width: calc(100vw - var(--sidebar-live-width, 0px) - 30px);
   /* 单行高度与顶栏一致：min-height 取 --dy-bar-h（48px）；最终层 padding:8px；
     不写死 height，窄窗换行时自然增高 */
   min-height: var(--dy-bar-h);
   padding: 5px 10px;
-  /* 主网格中心 = 视口中心 +（导航轨宽 − 侧栏宽 − 分割条）/ 2：导航轨在左把网格右推、
-     侧栏在右把网格左收，两个方向相反的扣减在这里合并成一次平移。
-     收起态整坞不占位、6px 分割条不存在，公式按 -6 计算会左偏 3px（视觉不可辨，不为它加分支） */
-  transform: translateX(calc(-50% + (var(--rail-live-width, 48px) - var(--sidebar-live-width, 0px) - 6px) / 2));
+  /* 主网格中心 = 视口中心 −（侧栏宽 + 分割条 6px）/ 2。收起态整坞不占位，
+     公式里的 6px 只带来 3px 偏移（视觉不可辨，不为它加分支） */
+  transform: translateX(calc(-50% - (var(--sidebar-live-width, 0px) + 6px) / 2));
   border: 0;
-  border-radius: var(--dy-r-12);
+  border-radius: var(--ui-radius);
   background: rgba(29, 30, 43, 0.96);
   box-shadow:
     0 18px 46px var(--dy-b-55),
@@ -810,7 +734,7 @@ body.batch-mode #mainGrid {
   height: var(--dy-bar-row);
   padding: 0;
   border: 0;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   background: transparent;
   color: var(--dy-text-secondary);
   font-size: var(--dy-fs-body);
@@ -858,7 +782,7 @@ body.batch-mode #mainGrid {
   width: auto;
   height: var(--dy-bar-row);
   padding: 0 13px;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   background: var(--dy-c-brand-active);
   color: var(--dy-c-white);
   font-weight: 600;
@@ -883,8 +807,7 @@ body.batch-mode #btnBatch {
   overflow: hidden;
 }
 
-/* 主内容列：内容行。顶栏（域名标识 + 搜索 + 域控件）占 body 网格第一行第 1–2 列，
-   本列位于第二行第 2 列（第 1 列是顶栏下缘开始的导航轨，第 3 列是右侧作品栏坞） */
+/* 主内容列：内容行。位于 body 网格第二行第 1 列（第 2 列是跨两行通高的右侧作品栏坞） */
 #mainCol {
   display: flex;
   flex-direction: column;
@@ -892,7 +815,7 @@ body.batch-mode #btnBatch {
   min-width: 0;
 }
 
-/* 内容行：网格区（网格 + 详情层）。侧栏已移出本行、升到 body 第三列（2026-12-08），
+/* 内容行：网格区（网格 + 详情层）。侧栏已移出本行、独立占 body 第 2 列，
    这里只剩网格区；min-height:0 让内容行在纵向 flex 列内获得确定高度，
    网格的 overflow-y 才能生效 */
 .content-row {
@@ -916,112 +839,84 @@ body.batch-mode #btnBatch {
   background: #0e0f17;
 }
 
-/* ===== 最左侧导航轨（上：域切换；下：任务 / 设置）。
-   宽度与顶栏/组别栏/侧栏头/详情底栏同值（--dy-bar-h）；按钮只留图标
-   （无可见文案），语义只挂 aria-label（项目内不提供 tooltip）。
-   2026-12-08 起顶栏通栏、导航轨只占 body 网格第二行：上缘贴顶栏底边线，
-   下缘到页面底部（不再与顶栏同顶线对齐）；同日原「工具」分组（校准 / 同步 / 工具弹窗）
-   迁入顶栏右端 .tool-menu，轨道只剩域切换与底部分组 */
-.nav-rail {
-  width: var(--rail-live-width);
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  /* 基础规则四边内边距取 --dy-bar-pad；最终层为 48px 宽、padding:8px、
-     按钮行 32px（48 = 8 + 32 + 8，按钮水平居中，与顶栏上下留白同值） */
-  padding: var(--dy-bar-pad);
-  /* 与顶栏/搜索栏同为「框架」底色；1px 内描边画出与主内容区的交界线
-     （inset 阴影不占布局，宽度与内部控件定位不受影响）。
-     位于左侧 → 交界线在右缘：inset 阴影取负 X 偏移 */
-  background: #1a1b26;
-  box-shadow: inset -1px 0 0 var(--dy-w-08);
-}
-
-/* 内层容器：铺满轨道剩余高度（内容宽 32px），按钮满宽成 32px 方形，图标保持居中、横轴中心不变 */
-.nav-rail-inner {
-  width: 100%;
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  /* 按钮间留 6px：32px 方形按钮不再连成一片；域切换组内同值（.domain-switch） */
-  gap: var(--dy-sp-6);
-  padding: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  /* 滚动条不得占用布局宽度：内容盒仅 32px，经典滚动条会把 22px 图标挤出右缘并被横向裁切；
-     scrollbar-width:none 跨新旧 Chromium 生效，滚轮/触控板滚动保留 */
-  scrollbar-width: none;
-}
-
-.nav-rail-inner::-webkit-scrollbar {
-  display: none;
-}
-
-.rail-icon {
-  display: block;
-  flex-shrink: 0;
-}
-
-/* 域切换：透明容器 + 原本的中性灰滑块，按钮为 32px 方形图标位（纯图标、无文案） */
+/* ===== 顶栏左侧域切换按钮组（横向分段轨道 + 激活滑块） =====
+   外框高 32px（padding 2×2 + 按钮 28px），与顶栏 48px（8 + 32 + 8）同模数；
+   纯图标按钮，语义只挂 aria-label（项目内不提供 tooltip） */
 .domain-switch {
-  display: flex;
-  flex-direction: column;
-  background: transparent;
-  border-radius: 0;
-  padding: 0;
-  gap: var(--dy-sp-6);
-  flex-shrink: 0;
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  flex: 0 0 auto;
+  border-radius: var(--ui-radius);
+  background: var(--ui-fill-1);
 }
 
 .ds-slider {
   position: absolute;
+  top: 2px;
+  bottom: 2px;
   left: 0;
-  right: 0;
-  top: 0;
-  height: 0;
-  border-radius: var(--dy-radius);
+  width: 0;
+  border-radius: var(--ui-radius);
   background: var(--dy-w-12);
-  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), height 0.25s;
+  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), width 0.25s;
   pointer-events: none;
   z-index: 0;
 }
 
-/* 域切换按钮：几何与常态/悬浮/按下态由「控制条纯图标按钮」统一规则提供；
-   此处只保留激活滑块上方的定位与「按钮自身不铺底」的选中例外 */
-.ds-btn {
+/* 域切换按钮：常态/悬浮/按下态继承 .bar-icon-btn；此处定横向紧凑几何与滑块上方定位。
+   特异性高于紧凑层的 .bar-icon-btn 32×32 覆写 */
+.domain-switch .ds-btn {
   position: relative;
   z-index: 1;
+  width: 36px;
+  height: 28px;
 }
 
-.menu-spacer {
-  flex: 1;
+.domain-switch .ds-btn svg {
+  opacity: 0.8;
 }
 
-/* 导航轨工具入口：几何与交互由统一纯图标按钮规则提供 */
+.domain-switch .ds-btn.active svg {
+  opacity: 1;
+}
 
-/* 导航轨底部分组顶部「任务」入口；右上角角标 = 未收尾任务数 */
-.task-rail-entry {
+/* 顶栏右侧「任务 / 设置」动作组：跟在靠右对齐的 .topbar-controls 之后，恒钉顶栏最右 */
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.topbar-actions .bar-icon-btn {
   position: relative;
 }
-.rail-badge {
+
+/* 任务按钮右上角角标 = 未收尾任务数 */
+.task-badge {
   position: absolute;
-  top: 5px;
-  right: 5px;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  border-radius: var(--dy-r-pill);
-  background: var(--dy-primary);
-  color: var(--dy-c-white);
-  font-size: var(--dy-fs-caption);
+  top: -3px;
+  right: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--ui-radius);
+  background: var(--ui-accent);
+  color: #ffffff;
+  font-size: 10px;
   font-weight: 600;
-  line-height: 14px;
+  line-height: 16px;
   text-align: center;
-  box-shadow: 0 1px 3px var(--dy-b-30);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--ui-bg-toolbar);
   pointer-events: none;
+}
+
+.task-badge.hidden {
+  display: none;
 }
 
 #mainGrid {
@@ -1054,15 +949,13 @@ body.batch-mode #btnBatch {
   display: none;
 }
 
-body:is([data-domain="followings"], [data-domain="candidates"]) #mainGrid,
-body[data-domain="review"][data-review-kind="authors"] #mainGrid {
+body:is([data-domain="followings"], [data-domain="candidates"]) #mainGrid {
   display: flex;
   flex-direction: row;
   align-items: flex-start;
 }
 
-body:is([data-domain="followings"], [data-domain="candidates"]) .main-container,
-body[data-domain="review"][data-review-kind="authors"] .main-container {
+body:is([data-domain="followings"], [data-domain="candidates"]) .main-container {
   flex: 1;
   min-width: 0;
   display: grid;
@@ -1075,19 +968,17 @@ body[data-domain="review"][data-review-kind="authors"] .main-container {
   padding: 0;
 }
 
-body:is([data-domain="followings"], [data-domain="candidates"]) .main-container.hidden,
-body[data-domain="review"][data-review-kind="authors"] .main-container.hidden {
+body:is([data-domain="followings"], [data-domain="candidates"]) .main-container.hidden {
   display: none;
 }
 
-body:is([data-domain="followings"], [data-domain="candidates"]) .state-message,
-body[data-domain="review"][data-review-kind="authors"] .state-message {
+body:is([data-domain="followings"], [data-domain="candidates"]) .state-message {
   flex: 1 1 0;
   min-width: 0;
   width: 100%;
 }
 
-/* 侧边作品栏跨各域共用：关注/候选域由作者卡打开，作品/点赞/收藏/回顾域点击
+/* 侧边作品栏跨各域共用：关注/候选域由作者卡打开，作品/点赞/收藏域点击
    作品卡底栏（信息条）打开（整条底栏为命中区，昵称是纯文本；
    内容恒为该作者的远端作品列表） */
 
@@ -1106,13 +997,13 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
   z-index: 1;
   background: var(--dy-surface);
   border: 1px solid var(--dy-w-08);
-  border-radius: var(--dy-radius-lg);
+  border-radius: var(--ui-radius);
   overflow: hidden;
   box-shadow: 0 8px 22px var(--dy-b-15);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
-/* 入场动画仅限定首段卡（render 打 data-fade）：筛选切换/扩容时数百张卡不再同帧起
+/* 入场动画仅限定首段卡（render 打 data-fade）：筛选切换/整渲时数百张卡不再同帧起
    350ms 动画（屏外卡同样参与动画 tick），滚入/回填的卡直接呈现 */
 .work-card[data-fade] {
   animation: cardFadeIn 0.35s ease both;
@@ -1186,7 +1077,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
   left: 8px;
   z-index: 2;
   padding: 4px;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   /* 不用 backdrop-filter：badge 常驻每张 note 卡，模糊采样是持续的合成开销 */
   background: var(--dy-b-55);
   color: var(--dy-c-white);
@@ -1217,7 +1108,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
   align-items: center;
   justify-content: center;
   border: 1.5px solid var(--dy-c-white);
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: transparent;
   cursor: pointer;
   transition: var(--dy-t-ctl);
@@ -1227,8 +1118,8 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 /* 勾选图标随框缩到 10px：12px 在 16px 框（内径 13px）里会顶满描边 */
 .work-checkbox svg,
 .following-checkbox svg {
-  width: 10px;
-  height: 10px;
+  width: 16px;
+  height: 16px;
 }
 
 /* 悬浮只提亮一层白膜，保持官方空心框的极简观感 */
@@ -1257,7 +1148,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 }
 
 /* 封面悬浮放大只属于图集（note）：视频卡悬浮即起播预览、封面不缩放（2026-11-01 定案；
-   类型标记由 fillCard 写入 data-type，骨架/降级卡无该键） */
+   类型标记由 fillCard 写入 data-type，骨架卡无该键） */
 .work-card[data-type="note"] .work-media:hover .work-thumb {
   transform: scale(1.05);
 }
@@ -1310,7 +1201,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 }
 
 .video-time {
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   color: var(--dy-c-white);
   text-shadow: 0 1px 3px var(--dy-b-55);
 }
@@ -1325,7 +1216,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
   height: 3px;
   appearance: none;
   background: var(--dy-w-20);
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   outline: none;
   cursor: pointer;
 }
@@ -1335,7 +1226,7 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
   width: 10px;
   height: 10px;
   background: var(--dy-c-white);
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   box-shadow: 0 0 4px var(--dy-b-30);
   cursor: pointer;
 }
@@ -1384,22 +1275,20 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 .work-create-time {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   line-height: 16px;
   color: var(--dy-text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-/* 作者域状态 chip（作品/点赞/收藏域）：关注/候选命中才显示（fillCard 懒创建、降级移除）。
+/* 作者域状态 chip（作品/点赞/收藏域）：关注/候选命中才显示（fillCard 懒创建）。
    嵌在 16px 作者行内（自身 14px 行高），不改变 .work-info 30px 高度数学；
    不可点击（pointer-events:none），不干扰作者链接与卡片点击 */
 .work-author-flag {
   flex-shrink: 0;
   margin-left: 6px;
-  padding: 0 4px;
-  font-size: var(--dy-fs-footnote);
-  line-height: 14px;
-  border-radius: var(--dy-radius-sm);
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
   pointer-events: none;
 }
 
@@ -1409,12 +1298,10 @@ body[data-domain="review"][data-review-kind="authors"] .state-message {
 
 .work-author-flag-following {
   color: var(--dy-c-mint);
-  background: rgba(53, 214, 176, 0.12);
 }
 
 .work-author-flag-candidate {
   color: #c9a2ff;
-  background: rgba(201, 162, 255, 0.12);
 }
 
 .batch-mode .work-video-player.video-ready {
@@ -1487,7 +1374,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   padding: 0 var(--dy-card-pad-x);
   min-width: 0;
   background: var(--dy-surface);
-  border-radius: var(--dy-radius-lg);
+  border-radius: var(--ui-radius);
   border: 1px solid var(--dy-border);
   cursor: pointer;
   position: relative;
@@ -1509,14 +1396,14 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   border-color: var(--dy-primary);
 }
 
-/* 头像与首字占位圆同构（48px 圆、占位底）：fallback 只补首字居中与字色。
+/* 作者卡头像与首字占位同构（48px 正圆、占位底）：fallback 只补首字居中与字色。
    头像不再单独跳转作者主页——普通点击与卡片同语义（打开侧边作品栏），
    跳主页唯一入口是 Ctrl/Cmd+点击卡片 */
 .following-avatar,
 .following-avatar-fallback {
   width: 48px;
   height: 48px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius-circle);
   flex-shrink: 0;
   cursor: pointer;
   /* 加载中/失败的占位底，与骨架占位同色系；头像本体是 div+background-image（见 options.html 模板注释） */
@@ -1530,7 +1417,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   transition: opacity 0.3s ease;
 }
 
-/* 头像加载失败或无头像时的昵称首字占位圆，占据 img 原槽位。
+/* 头像加载失败或无头像时的昵称首字占位块，占据原图槽位。
    头像与首字占位均无悬停光圈/描边：可点击语义由 pointer 光标与卡片 hover 承担，
    避免悬停头像时出现与卡片特效叠层的第二层高亮 */
 .following-avatar-fallback {
@@ -1587,17 +1474,32 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   display: flex;
   align-items: baseline;
   gap: var(--dy-sp-12);
-  font-size: var(--dy-fs-meta);
-  line-height: 1.35;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
   color: var(--dy-text-secondary);
   white-space: nowrap;
   overflow: hidden;
 }
 
+/* 校准异常状态：与作品数/更新日期同一行，异常时先于日期展示；
+   窄卡只截断末尾日期，不挤掉状态本身（状态颜色沿用警告色，正常卡隐藏） */
+.following-status {
+  flex-shrink: 0;
+  color: var(--dy-c-warning);
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.following-status.hidden {
+  display: none;
+}
+
 /* 更新日期：与作品数同行的次级文本，占位时（未校准）显示 —；超宽时省略而不是撑出卡片 */
 .following-update {
-  font-size: var(--dy-fs-caption);
-  line-height: 1.35;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
   color: var(--dy-text-secondary);
   white-space: nowrap;
   min-width: 0;
@@ -1605,7 +1507,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   text-overflow: ellipsis;
 }
 
-/* 骨架态与完整卡共享同一 DOM 结构（填充/降级只切换类名，不换根节点，
+/* 骨架态与完整卡共享同一 DOM 结构（填充只切换类名，不换根节点，
    否则 grid 容器会全量重排）；仅以 .following-skeleton 覆盖占位样式 */
 .following-skeleton .following-avatar {
   background: var(--dy-surface-elevated);
@@ -1613,20 +1515,20 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 
 .following-skeleton .following-nickname {
   height: 14px;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: var(--dy-surface-elevated);
 }
 
 .following-skeleton .stat-works {
   height: 12px;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: var(--dy-surface-elevated);
   width: 48px;
 }
 
 .following-skeleton .following-update {
   height: 12px;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: var(--dy-surface-elevated);
   width: 96px;
 }
@@ -1655,6 +1557,8 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   box-shadow: inset 12px 0 18px -14px var(--dy-b-55);
   overflow: hidden;
   contain: layout style paint;
+  /* 供头部在窄档隐藏分组分布（@container 查询；面板宽由 JS 按档位写死，与内容无关） */
+  container-type: inline-size;
 }
 
 .sidebar.sidebar-zero {
@@ -1673,50 +1577,49 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 
 /* 作者上下文头：滚动区之上的常驻区（.sidebar 的 flex 子项，不进入 .sidebar-body 滚动容器）。
    头节点移出 scroll 容器后，原生滚动条只覆盖作品列表，轨道起点落在头下方——不再侵入头部行。
-   保留相对定位 + z-index，让底部投影压在列表首行之上而不被卡片盖住 */
+   保留相对定位 + z-index，让底部投影压在列表首行之上而不被卡片盖住。
+   单行布局（2026-12-14 改回）：左段作者身份 + 统计/分组文本，右端动作按钮；
+   48px = 上下 8px 内边距 + 32px 按钮内容行，与顶栏/组别栏/详情底栏同档 */
 .sidebar-author-head {
   flex: 0 0 auto;
   position: relative;
   z-index: 6;
   display: flex;
   align-items: center;
-  /* 五区统一：min-height 48px + 上下 8px 内边距 = 32px 内容行；
-     左右 14px 与顶栏/组别栏/详情底栏同距 */
-  min-height: var(--dy-bar-h);
   gap: var(--dy-sp-8);
+  min-height: var(--dy-bar-h);
   padding: var(--dy-bar-pad) var(--dy-bar-pad-x);
   background: var(--dy-bg-panel);
-  /* 底边线走 inset 阴影（不占布局）：48px 总高与顶栏/组别栏/详情底栏一致；
-     底部投影仍压在列表首行之上 */
+  /* 底边线走 inset 阴影（不占布局）；底部投影仍压在列表首行之上 */
   box-shadow: inset 0 -1px 0 var(--dy-w-08), 0 8px 20px var(--dy-b-15);
 }
 
-/* 身份头单行：昵称/状态 → 统计 → 动作按钮组，统计过长时省略，优先保留身份 */
-
+/* 左段：作者身份 + 统计/分组文本并排一行，吃满动作按钮以外的宽度 */
 .sidebar-author-meta {
   display: flex;
   align-items: baseline;
   gap: var(--dy-sp-8);
-  min-width: 0;
   flex: 1;
+  min-width: 0;
 }
 
+/* 身份段：昵称/成员域 chip；过长时整段收缩、昵称省略，优先保留统计与动作入口 */
 .sidebar-author-name-row {
   display: flex;
   align-items: center;
   gap: var(--dy-sp-6);
-  min-width: 0;
   flex: 0 1 auto;
   max-width: 55%;
+  min-width: 0;
 }
 
-/* 头部动作按钮组：单行常驻右侧，不参与统计文本的收缩；
-   与导航轨/详情底栏按钮组同为 6px 间距（按钮 margin 统一为 0，间距只由容器 gap 承担） */
+/* 头部动作按钮组：右侧常驻、不参与收缩；
+   与控制条按钮组同为 6px 间距（按钮 margin 统一为 0，间距只由容器 gap 承担） */
 .sidebar-author-actions {
   display: flex;
   align-items: center;
   gap: var(--dy-sp-6);
-  flex-shrink: 0;
+  flex: 0 0 auto;
 }
 
 .sidebar-author-name {
@@ -1725,7 +1628,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   color: var(--dy-text);
   font-size: var(--dy-fs-body);
   font-weight: 600;
-  line-height: 1.4;
+  line-height: var(--dy-lh-body);
   text-decoration: none;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1743,28 +1646,99 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 
 .sidebar-author-status {
   flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: var(--dy-radius-sm);
-  background: rgba(53, 214, 176, 0.12);
   color: var(--dy-c-mint);
-  font-size: var(--dy-fs-footnote);
+  font-size: var(--dy-fs-body);
   font-weight: 500;
-  line-height: 14px;
+  line-height: var(--dy-lh-body);
 }
 
 .sidebar-author-status.hidden {
   display: none;
 }
 
+/* 校准异常标记：最近一次校准显示作者私密/不存在/作品不可见/取数失败时，
+   在作品数与更新日期前显示告警文案（提示可由 title 查看详情与最近校准时间） */
+.sidebar-author-calibrate {
+  flex-shrink: 0;
+  color: var(--dy-c-warning);
+  font-size: var(--dy-fs-body);
+  font-weight: 500;
+  line-height: var(--dy-lh-body);
+  white-space: nowrap;
+}
+
+.sidebar-author-calibrate.hidden {
+  display: none;
+}
+
+/* 统计段：作品数/更新时间 + 入库分组分布（只读文本），与身份段同基线；
+   整段可收缩，窄侧栏时统计文本与组名各自省略 */
 .sidebar-author-sub {
-  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--dy-sp-8);
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-meta);
-  line-height: 1.3;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
+}
+
+.sidebar-author-sub-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 入库分组分布：只读文本簇（2026-12-14 起不可点，不再承担跳转/作者过滤）。
+   margin-left:auto 把它推到动作按钮前缘；空间不足时整簇先让位（shrink 3），
+   优先保留作品数/更新时间文本，避免窄侧栏把统计挤没 */
+.sidebar-author-groups {
+  display: flex;
+  align-items: baseline;
+  gap: var(--dy-sp-8);
+  margin-left: auto;
+  flex: 0 3 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sidebar-author-groups.hidden {
+  display: none;
+}
+
+/* 窄侧栏（<480px）：分组分布整体让位，优先保留昵称/成员 chip、作品数与动作按钮；
+   分组是补充信息，隐藏后头部仍是一行 */
+@container (max-width: 479px) {
+  .sidebar-author-groups {
+    display: none;
+  }
+}
+
+/* 分组统计：纯文本「组名 条数」，无边框/底色/hover——不可点击，字号随统计段。
+   组名过长时自身省略，条数不收缩 */
+.sidebar-group-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--dy-sp-4);
+  flex: 0 0 auto;
+  max-width: 132px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.sidebar-group-stat-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-group-stat-count {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 头部动作按钮：几何与 normal/hover/disabled 由「控制条纯图标按钮」统一规则提供 */
@@ -1792,7 +1766,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 
 .sidebar-work-item {
   position: relative;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   overflow: hidden;
   cursor: pointer;
   background: var(--dy-surface);
@@ -1806,6 +1780,12 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   /* 不用 content-visibility:auto：媒体生命周期由 Sidebar 的显式升降级（IntersectionObserver）
      管理，降级后子树本就为空；CV 的相关状态切换在滚动期每帧触发 Layerize 抖动，
      实测占风暴期 CPU 约三成 */
+}
+
+/* 侧栏选中作品卡：与主网格 .sidebar-active 同款品牌色整圈描边；:hover 同权重覆盖悬浮灰边 */
+.sidebar-work-item.active,
+.sidebar-work-item.active:hover {
+  border-color: var(--dy-primary);
 }
 
 .sidebar-work-link {
@@ -1872,15 +1852,15 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   height: var(--dy-card-info-height);
   flex: 0 0 auto;
   padding: var(--dy-card-pad-top) var(--dy-card-pad-x) var(--dy-card-pad-bottom);
-  font-size: var(--dy-fs-meta);
-  line-height: 16px;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
   background: var(--dy-surface-elevated);
 }
 
 .sidebar-work-date {
   flex-shrink: 0;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   line-height: 16px;
   /* 与作品域 .work-create-time 同日期的排版口径：等宽数字，列间数字不抖动 */
   font-variant-numeric: tabular-nums;
@@ -1889,7 +1869,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 /* 点赞/收藏域状态按钮（♥ 点赞 / ★ 收藏，点击切换远端状态并同步域）：两态常显——存在 =
    .on 高亮着色，不存在 = 暗色；pending = 请求在途禁用。图标取自 SVG 符号（见 options.html 图标区）。
    几何 = 与「纯图标按钮」同一口径的方形命中区：24×24、四边 padding 同值 3px（18 图标 +
-   3×2 = 24，居中不偏），悬浮/按下底为圆角方块而非横向胶囊；信息条 28 = 2 + 24 + 2，
+   3×2 = 24，居中不偏），悬浮/按下底为 8px 圆角方块；信息条 28 = 2 + 24 + 2，
    行高数学不变（勿改回「height 20 + padding 0 4px」的非对称写法） */
 .sidebar-presence {
   flex-shrink: 0;
@@ -1898,12 +1878,11 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   justify-content: center;
   width: 24px;
   height: 24px;
-  padding: 3px;
   border: 0;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: none;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   line-height: 1;
   opacity: 0.4;
   cursor: pointer;
@@ -1914,8 +1893,8 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 .sidebar-presence svg {
   display: block;
   flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 .sidebar-presence:hover:not(:disabled):not(.pending) {
@@ -1956,9 +1935,8 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   justify-content: center;
   width: 24px;
   height: 24px;
-  padding: 3px;
   border: 0;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: none;
   color: var(--dy-text-muted);
   opacity: 0.4;
@@ -1969,8 +1947,8 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 .sidebar-work-save svg {
   display: block;
   flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 .sidebar-work-save:hover:not(:disabled) {
@@ -2022,7 +2000,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 .sidebar-end-notice {
   padding: 6px 8px 14px;
   text-align: center;
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text-muted);
 }
 
@@ -2085,10 +2063,10 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 }
 
 /* ===== 控制条纯图标按钮 .bar-icon-btn（五区统一） =====
-   适用：导航轨域切换/工具、顶栏与组别栏图标入口、侧栏作者头动作、详情底栏与卡片预览控件。
-   统一几何：34×34（--dy-icon-btn-size）、零 padding、零 margin、--dy-radius 圆角；
+   适用：顶栏域切换、顶栏与组别栏图标入口、侧栏作者头动作、详情底栏与卡片预览控件。
+   统一几何：32×32（--dy-icon-btn-size）、零 padding、零 margin、--ui-radius 圆角；
    normal = 透明底 + 72% 白图标；hover = w-08 底 + 纯白；active = w-12 底（不缩放）；
-   选中 = w-16 底 + 纯白（导航轨激活由 .ds-slider 承载，按钮自身保持透明）。
+   选中 = w-16 底 + 纯白（顶栏域切换激活由 .ds-slider 承载，按钮自身保持透明）。
    各区只保留语义差异（品牌色、点赞/收藏着色、禁用等），不得改回各自尺寸/内边距。 */
 .bar-icon-btn {
   display: inline-flex;
@@ -2100,7 +2078,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   margin: 0;
   padding: 0;
   border: none;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   background: transparent;
   color: var(--dy-w-72);
   cursor: pointer;
@@ -2132,18 +2110,18 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 /* 选中态：中性开关的表面反馈（批量开关、任务入口等）；具体着色
    （品牌红 / 点赞红 / 收藏黄 / 入库白）由各区语义规则覆盖 */
 .bar-icon-btn[aria-pressed="true"],
-.menu-item.is-open {
+#btnTaskDock.is-open {
   background: var(--dy-w-16);
   color: var(--dy-c-white);
 }
 
 .bar-icon-btn[aria-pressed="true"]:hover,
-.menu-item.is-open:hover {
+#btnTaskDock.is-open:hover {
   background: var(--dy-w-20);
   color: var(--dy-c-white);
 }
 
-/* 导航轨域激活例外：填充由 .ds-slider 承载，按钮自身保持透明（悬浮/按下也不铺底） */
+/* 顶栏域切换激活例外：填充由 .ds-slider 承载，按钮自身保持透明（悬浮/按下也不铺底） */
 .ds-btn.active,
 .ds-btn.active:hover,
 .ds-btn.active:active {
@@ -2162,7 +2140,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   padding: var(--dy-btn-pad-y) var(--dy-btn-pad-x);
   font-size: var(--dy-fs-body);
   border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   background: var(--dy-surface);
   color: var(--dy-text);
   cursor: pointer;
@@ -2220,7 +2198,7 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
 
 .dy-btn-sm {
   padding: var(--dy-btn-pad-y) var(--dy-btn-pad-x);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 .btn-icon {
@@ -2286,7 +2264,6 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
    浅色遮罩底仍保留，暂停/切图即恢复玻璃感 */
 body.detail-video-playing .detail-nav-btn,
 body.detail-video-playing #detailClose,
-body.detail-video-playing #detailSwitcher,
 body.detail-video-playing .detail-rail-btn {
   backdrop-filter: none;
 }
@@ -2295,27 +2272,23 @@ body.detail-video-playing .detail-rail-btn {
   display: none;
 }
 
-/* ===== 详情层入流（2026-11-16）=====
-   详情层与网格同层级驻留 #gridZone（contentRow 首位，见 .grid-zone 与 #detailOverlay）：
+/* ===== 详情层入流 =====
+   详情层与网格同层级驻留 #gridZone（见 .grid-zone 与 #detailOverlay）：
    详情打开（body.detail-open，openDetail/openDetailExternal 置位、closeDetail 复位）时
-   顶栏与左侧导航轨隐藏——body 网格首行（auto）与首列随之塌缩，网格区占满整个界面；
-   详情层绝对覆盖网格区、侧栏在文档流内与之瓜分 = 侧栏既有 flex 伸缩的原生行为，
+   顶栏与分组条隐藏——body 网格首行（auto）随之塌缩，网格区占满主列可用界面；
+   详情层绝对覆盖网格区、右侧作品栏坞在文档流内与之瓜分 = 原生网格布局行为，
    展开/收起/拖宽零补偿定位。网格保持挂载仅被覆盖（ResizeObserver 照常工作，关详情
-   即恢复无需重渲）；分割条常驻可点（拖宽实时联动详情右缘、单击折叠/展开照常）。
-   原 fixed 覆盖层的随宽补偿（overlay 右缘偏移/切换器偏移/分割条提层）已随入流全部废除。
-   2026-12-08 起侧栏独立为 body 第三列：详情态模板收成「内容 + 作品栏坞」两列，
-   顶栏/左轨隐藏后首行塌缩，坞仍从顶端贯穿到底部，详情与侧栏照常瓜分 */
+   即恢复无需重渲）；分割条常驻可点。顶栏隐藏期间域切换滑块保留旧几何（offsetWidth=0 守卫） */
 body.detail-open {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
 body.detail-open #groupBar,
-body.detail-open #topBar,
-body.detail-open .nav-rail {
+body.detail-open #topBar {
   display: none;
 }
 
-/* 单列 + 坞列模板下：主列回到第 1 列（导航轨列已随模板塌缩），作品栏坞固定第 2 列 */
+/* 主列回到第 1 列，作品栏坞固定第 2 列 */
 body.detail-open #appBody {
   grid-column: 1;
 }
@@ -2409,7 +2382,7 @@ body.detail-open .right-dock {
   color: var(--dy-c-white);
   background: var(--dy-b-55);
   padding: 8px 16px;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   font-size: var(--dy-fs-body);
   pointer-events: none;
 }
@@ -2423,7 +2396,7 @@ body.detail-open .right-dock {
   transform: translateY(-50%);
   width: 56px;
   height: 56px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius-circle);
   background: var(--detail-ctl-bg);
   border: 1px solid var(--detail-ctl-border);
   backdrop-filter: var(--detail-ctl-blur);  box-shadow: var(--detail-ctl-shadow);
@@ -2498,7 +2471,7 @@ body.detail-open .right-dock {
   overflow: hidden;
 }
 
-/* 关闭按钮（56px 圆形 + 细线 ✕，与图集左右箭头同尺寸；较抖音原版 68px 收小一档）
+/* 关闭按钮（56px 圆钮 + 细线 ✕，与图集左右箭头同尺寸；较抖音原版 68px 收小一档）
    与图集箭头 / 作品切换共用 --detail-ctl-* 玻璃材质 */
 #detailClose {
   position: absolute;
@@ -2506,7 +2479,7 @@ body.detail-open .right-dock {
   left: 40px;
   width: 56px;
   height: 56px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius-circle);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2616,7 +2589,7 @@ body.detail-open .right-dock {
   left: 0;
   right: 0;
   height: 3px;
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   background: var(--dy-w-20);
   overflow: hidden;
   transition: height 0.12s;
@@ -2649,7 +2622,7 @@ body.detail-open .right-dock {
   transform: translate(-50%, -50%) scale(0);
   width: 12px;
   height: 12px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   background: var(--dy-primary);
   transition: transform 0.12s;
 }
@@ -2665,9 +2638,9 @@ body.detail-open .right-dock {
   bottom: 14px;
   transform: translateX(-50%);
   background: var(--dy-b-80);
-  padding: 3px 8px;
-  border-radius: var(--dy-radius-sm);
-  font-size: var(--dy-fs-meta);
+  padding: 2px 8px;
+  border-radius: var(--ui-radius);
+  font-size: var(--dy-fs-body);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   opacity: 0;
@@ -2697,7 +2670,7 @@ body.detail-open .right-dock {
   position: relative;
   flex: 1;
   height: 3px;
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   background: var(--dy-w-35);
   overflow: hidden;
   transform-origin: top center;
@@ -2723,14 +2696,16 @@ body.detail-open .right-dock {
   background: var(--dy-c-white);
 }
 
-/* 上/下作品切换胶囊（对齐抖音 ⌃⌄）：详情层右缘垂直居中。
+/* 上/下作品切换（对齐抖音 ⌃⌄）：详情层右缘垂直居中，与下方点赞/收藏/入库同列。
+   每颗都是 40px 正圆玻璃钮（复用 .detail-rail-btn），列间距 12px，与头像/操作列一致；
+   容器只做定位与排布，不再自带胶囊底板（2026-12-13 拆胶囊为独立圆钮）。
    必须用 ID 选择器：#detailOverlay>*（1,0,0）会覆盖类选择器的 position:absolute，
    导致切换器跌回流内布局、把播放条顶下来，内容区底部与进度条之间出现空隙。
    定位基准 = 详情层（与网格同层级驻留 #gridZone，随侧栏瓜分自适应收放，右缘恒贴
    层缘，无需任何随宽补偿）；垂直基准 = 详情层减去底栏（--dy-bar-h）：与
    左右导航箭头一致，居中不考虑底栏高度（箭头绝对定位于 .detail-body 内天然排除
    底栏，此处必须用 calc 显式扣除，否则比箭头中心线低半个底栏高度）。
-   材质与关闭钮 / 图集箭头共用 --detail-ctl-* */
+   玻璃材质由每颗按钮的 .detail-rail-btn 承担（--detail-ctl-*） */
 #detailSwitcher {
   position: absolute;
   right: 18px;
@@ -2739,29 +2714,25 @@ body.detail-open .right-dock {
   z-index: 30;
   display: flex;
   flex-direction: column;
+  gap: 12px;
   width: 40px;
-  background: var(--detail-ctl-bg);
-  border: 1px solid var(--detail-ctl-border);
-  border-radius: var(--dy-r-pill);
-  overflow: hidden;
-  backdrop-filter: var(--detail-ctl-blur);  box-shadow: var(--detail-ctl-shadow);
 }
 
-/* 切换器上方的作者头像（对齐抖音右缘信息柱）：48px 圆形、圆心与下方 40px 操作列
-   同轴（距右缘 38px，故右缘 14px），垂直间距 12px（胶囊半高 37 + 间距 12 + 头像
-   48 = 偏移 -97）。外层 <a href> 承载真链接语义（普通左键由 JS 拦截开侧边栏，
+/* 切换器上方的作者头像（对齐抖音右缘信息柱）：48px 头像、中心与下方 40px 操作列
+   同轴（距右缘 38px，故右缘 14px），垂直间距 12px（切换器半高 46 + 间距 12 + 头像
+   48 = 偏移 -106）。外层 <a href> 承载真链接语义（普通左键由 JS 拦截开侧边栏，
    Ctrl/Cmd/中键/右键走浏览器默认）；内层 div 承载背景图（探针成功才提交），
    无头像/失效时整条链接隐藏 */
 #detailAuthorLink {
   display: block;
   position: absolute;
-  /* 48px 头像比 40px 胶囊/按钮每侧宽 4px，右缘回退 4px（18 → 14），
+  /* 48px 头像比 40px 切换器/按钮每侧宽 4px，右缘回退 4px（18 → 14），
      保证圆心与下方 40px 操作列同一条中心线（距右缘 38px） */
   right: 14px;
-  top: calc((100% - var(--dy-bar-h)) / 2 - 97px);
+  top: calc((100% - var(--dy-bar-h)) / 2 - 106px);
   width: 48px;
   height: 48px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius-circle);
   z-index: 30;
   cursor: pointer;
   transition: transform 0.15s ease;
@@ -2787,7 +2758,7 @@ body.detail-open .right-dock {
 #detailAuthorAvatar {
   width: 100%;
   height: 100%;
-  border-radius: 50%;
+  border-radius: var(--ui-radius-circle);
   border: 1px solid var(--detail-ctl-border);
   background-color: var(--detail-ctl-bg);
   background-position: center;
@@ -2810,7 +2781,7 @@ body.detail-open .right-dock {
 #detailActionRail {
   position: absolute;
   right: 18px;
-  top: calc((100% - var(--dy-bar-h)) / 2 + 49px);
+  top: calc((100% - var(--dy-bar-h)) / 2 + 58px);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -2820,7 +2791,7 @@ body.detail-open .right-dock {
 .detail-rail-btn {
   width: 40px;
   height: 40px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius-circle);
   border: 1px solid var(--detail-ctl-border);
   background: var(--detail-ctl-bg);
   color: var(--dy-w-72);
@@ -2833,8 +2804,8 @@ body.detail-open .right-dock {
 
 .detail-rail-btn svg {
   display: block;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
 }
 
 .detail-rail-btn:hover:not(:disabled) {
@@ -2889,25 +2860,19 @@ body.detail-open .right-dock {
   }
 
   .detail-rail-btn svg {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
   }
 }
 
 #detailSwitcher button {
-  width: 100%;
-  height: 36px;
+  /* 尺寸 / 圆角 / 玻璃底 / 描边 / 阴影 / 悬浮一律复用 .detail-rail-btn（HTML 已加该类），
+     与点赞收藏入库同一套构件；这里只补图标居中与 UA 重置 */
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: var(--dy-t-bg);
-  /* options 页无全局 button 外观重置（仅 font-family），必须显式清掉 UA 默认底色/边框，
-     否则浅色 ButtonFace 盖住容器的透明深色底（曾渲染成白色胶囊） */
-  background: none;
-  border: none;
   padding: 0;
-  color: var(--dy-c-white);
-  cursor: pointer;
+  color: var(--dy-c-white); /* 图标 0.72 由 svg opacity 承担，与操作列等效 */
 }
 
 #detailSwitcher button:hover {
@@ -3084,14 +3049,13 @@ body.detail-open .right-dock {
    overscroll-behavior: contain 拦住自身链条，这里再直接禁用背景滚动容器，防止滚轮锁存
    仍命中主网格/侧栏。overflow:hidden 不重置 scrollTop，关闭后原位置原样恢复。 */
 body.dialog-open #mainGrid,
-body.dialog-open .sidebar-body,
-body.dialog-open .nav-rail-inner {
+body.dialog-open .sidebar-body {
   overflow: hidden;
 }
 
 .dy-dialog {
   background: var(--dy-surface-elevated);
-  border-radius: var(--dy-radius-lg);
+  border-radius: var(--ui-radius);
   width: 100%;
   max-width: 650px;
   max-height: 80vh;
@@ -3106,7 +3070,8 @@ body.dialog-open .nav-rail-inner {
   min-height: var(--dy-bar-h);
   padding: var(--dy-bar-pad);
   box-shadow: inset 0 -1px 0 var(--dy-border);
-  font-size: var(--dy-fs-title);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   color: var(--dy-text);
 }
@@ -3175,18 +3140,18 @@ body.dialog-open .nav-rail-inner {
 }
 
 /* 皮肤与注入侧 Toast（content.js #dy-saver-toast）一致：
-   半透明黑底 + 6px 圆角 + 左侧 3px 类型色条 + 13px 白字，单行紧凑 pill；
+   半透明黑底 + 8px 圆角 + 左侧 3px 类型色条 + 13px 白字，单行紧凑条；
    纯文本无图标/关闭钮，宽度随内容收缩，居中显示 */
 .toast {
   max-width: 80vw;
   padding: 7px 16px;
   border: 0;
   border-left: 3px solid transparent;
-  border-radius: var(--dy-r-6);
+  border-radius: var(--ui-radius);
   background: var(--dy-b-80);
   color: var(--dy-c-white);
   font-size: var(--dy-fs-body);
-  line-height: 1.45;
+  line-height: var(--dy-lh-body);
   text-align: center;
   pointer-events: none;
 }
@@ -3200,8 +3165,8 @@ body.dialog-open .nav-rail-inner {
 .toast-desc {
   margin-top: 1px;
   color: var(--dy-w-55);
-  font-size: var(--dy-fs-meta);
-  line-height: 1.45;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
   word-break: break-word;
 }
 
@@ -3235,7 +3200,7 @@ body.dialog-open .nav-rail-inner {
 .empty-state .empty-icon {
   margin-bottom: 20px;
   background: linear-gradient(135deg, var(--dy-surface), var(--dy-bg));
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   width: 120px;
   height: 120px;
   box-shadow: var(--dy-shadow);
@@ -3243,13 +3208,14 @@ body.dialog-open .nav-rail-inner {
 }
 
 .empty-state p {
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   margin-bottom: 8px;
   color: var(--dy-text);
 }
 
 .empty-state .empty-hint {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text-muted);
 }
 
@@ -3260,13 +3226,14 @@ body.dialog-open .nav-rail-inner {
 }
 
 .error-state p {
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   margin-bottom: 12px;
   color: var(--dy-text);
 }
 
 .error-state .error-hint {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text-muted);
   margin-bottom: 20px;
 }
@@ -3285,7 +3252,7 @@ body.dialog-open .nav-rail-inner {
   min-width: 0;
   height: 38px;
   border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   padding: 0 14px;
   font-size: var(--dy-fs-body);
   outline: none;
@@ -3312,7 +3279,7 @@ body.dialog-open .nav-rail-inner {
 .group-select-item {
   gap: var(--dy-sp-8);
   padding: 12px 16px;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   transition: var(--dy-t-bg);
   border: 1px solid var(--dy-border);
 }
@@ -3340,7 +3307,7 @@ body.dialog-open .nav-rail-inner {
   width: 100%;
   background: var(--dy-surface-hover);
   border: 1px solid var(--dy-primary);
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   color: var(--dy-c-white);
   font-size: inherit;
   padding: 2px 6px;
@@ -3356,7 +3323,7 @@ body.dialog-open .nav-rail-inner {
   padding-right: var(--dy-sp-8);
   background: var(--dy-bg);
   border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   transition: var(--dy-t-bg);
 }
 
@@ -3443,7 +3410,7 @@ body.dialog-open .nav-rail-inner {
   height: 14px;
   border: 2px solid var(--dy-w-20);
   border-top-color: var(--dy-c-white);
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   animation: spin 0.6s linear infinite;
 }
 
@@ -3484,8 +3451,8 @@ body.dialog-open .nav-rail-inner {
 .status-hint {
   min-width: 0;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-meta);
-  line-height: 1.4;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
   overflow-wrap: anywhere;
 }
 
@@ -3521,7 +3488,7 @@ body.dialog-open .nav-rail-inner {
 
 /* ====== 设置弹窗（平板式布局：左侧导航 + 右侧分页，2026-12-01 按 ui-settings-concept 重构） ======
    弹窗框架 header/footer 对本弹窗隐藏（dialog.js chromeless 载体 .settings-dialog），壳层自带头
-   （视图标题/描述/关闭钮）与脚（提示/完成钮）；九视图同驻 settingsBody，切换只翻 hidden——
+   （视图标题/描述/关闭钮）与脚（提示/完成钮）；七视图同驻 settingsBody，切换只翻 hidden——
    输入值与监听不重建。任务坞活跃时只锁 data-task-lock 锁键命中的行/任务字段
    （API 请求参数、下载重试、导入/扫描分块、运行模式开关、当前任务的延迟/批次），其余设置仍可看可改 */
 
@@ -3574,11 +3541,15 @@ body.dialog-open .nav-rail-inner {
 
 .settings-side-title {
   padding: 16px 14px 12px;
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
 }
 
 .settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   flex: 1;
   min-height: 0;
   padding: 4px 8px 8px;
@@ -3586,23 +3557,20 @@ body.dialog-open .nav-rail-inner {
   overscroll-behavior: contain;
 }
 
-/* 导航按「基础 / 高级 / 状态」三组分段：不设可见组标题，只靠组间留白区分（macOS 系统设置侧栏口径） */
-.settings-nav-group + .settings-nav-group {
-  margin-top: 14px;
-}
-
+/* 导航项：横向占满、不参与压缩（列表溢出时由 .settings-nav 滚动） */
 .settings-nav-item {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex: none;
   width: 100%;
   height: 36px;
   padding: 0 9px 0 8px;
   border: none;
   background: none;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   color: var(--dy-text-secondary);
   font-size: var(--dy-fs-body);
   text-align: left;
@@ -3631,8 +3599,8 @@ body.dialog-open .nav-rail-inner {
 /* 每项前置单色线性图标：未选中时也保留可交互线索，颜色随条目文字走 */
 .settings-nav-icon {
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   opacity: 0.72;
 }
 
@@ -3655,7 +3623,7 @@ body.dialog-open .nav-rail-inner {
   padding: 8px 14px 12px;
   color: var(--dy-text-muted);
   font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
-  font-size: var(--dy-fs-footnote);
+  font-size: var(--dy-fs-body);
 }
 
 /* ---- 右侧主区 ---- */
@@ -3689,7 +3657,8 @@ body.dialog-open .nav-rail-inner {
   flex-shrink: 0;
   overflow: hidden;
   color: var(--dy-text);
-  font-size: var(--dy-fs-title);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -3699,8 +3668,8 @@ body.dialog-open .nav-rail-inner {
   min-width: 0;
   overflow: hidden;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-meta);
-  line-height: 1.4;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -3715,7 +3684,7 @@ body.dialog-open .nav-rail-inner {
   place-items: center;
   border: none;
   background: none;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   color: var(--dy-text-muted);
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
@@ -3751,14 +3720,15 @@ body.dialog-open .nav-rail-inner {
 .settings-sec-title {
   margin: 0 2px 7px;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   letter-spacing: 0.02em;
 }
 
 .settings-card {
   overflow: hidden;
   border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius-lg);
+  border-radius: var(--ui-radius);
   background: var(--dy-surface);
 }
 
@@ -3824,8 +3794,8 @@ body.dialog-open .nav-rail-inner {
 
 .settings-row-sub {
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-meta);
-  line-height: 1.4;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
 }
 
 .settings-row-right {
@@ -3862,12 +3832,6 @@ body.dialog-open .nav-rail-inner {
   width: 88px;
 }
 
-/* 列表型性能输入（视频重试间隔）：逗号分隔，左对齐并放宽 */
-.performance-input.settings-num-wide {
-  width: 168px;
-  text-align: left;
-}
-
 .settings-text-input {
   flex: 0 1 320px;
   width: 320px;
@@ -3879,7 +3843,7 @@ body.dialog-open .nav-rail-inner {
   flex-shrink: 0;
   min-width: 16px;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-footnote);
+  font-size: var(--dy-fs-body);
 }
 
 .settings-pair {
@@ -3890,16 +3854,16 @@ body.dialog-open .nav-rail-inner {
 
 .settings-dash {
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-footnote);
+  font-size: var(--dy-fs-body);
 }
 
 /* 行内迷你按钮（缓存复制、数据管理 导出/导入/重置、缓存顶部刷新）：与 .dy-btn 同族的描边填充，
    保证可感知的按钮形态，尺寸按行内紧凑档收缩 */
 .settings-link {
   flex-shrink: 0;
-  padding: 3px 10px;
+  padding: 2px 10px;
   border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: var(--dy-w-04);
   color: var(--dy-text);
   font-size: var(--dy-fs-body);
@@ -3960,7 +3924,7 @@ body.dialog-open .nav-rail-inner {
 .settings-switch-track {
   position: absolute;
   inset: 0;
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   background: var(--dy-w-12);
   transition: background 0.16s;
 }
@@ -3971,7 +3935,7 @@ body.dialog-open .nav-rail-inner {
   left: 2px;
   width: 18px;
   height: 18px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   background: var(--dy-c-white);
   transition: transform 0.16s;
 }
@@ -4049,7 +4013,7 @@ body.dialog-open .nav-rail-inner {
 .task-field-label {
   flex-shrink: 0;
   color: var(--dy-text-secondary);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 /* ---- 展开器指示三角（Tab 模式状态行 / 独立模式凭据缓存行共用）----
@@ -4109,7 +4073,7 @@ body.dialog-open .nav-rail-inner {
 .cache-head:focus-visible {
   outline: 2px solid var(--dy-w-35);
   outline-offset: -2px;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
 }
 
 .cache-head-main {
@@ -4139,7 +4103,7 @@ body.dialog-open .nav-rail-inner {
 .cache-time {
   flex-shrink: 0;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -4155,11 +4119,11 @@ body.dialog-open .nav-rail-inner {
   padding: 8px 10px;
   overflow: auto;
   border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: var(--dy-c-bg-1);
   color: var(--dy-text);
   font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -4168,7 +4132,7 @@ body.dialog-open .nav-rail-inner {
 
 /* ---- 提示 ---- */
 .settings-hint {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text-muted);
   margin: 0;
   line-height: 1.5;
@@ -4177,7 +4141,7 @@ body.dialog-open .nav-rail-inner {
 .settings-foot {
   margin: 5px 2px 0;
   color: var(--dy-text-muted);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   line-height: 1.55;
 }
 
@@ -4186,7 +4150,7 @@ body.dialog-open .nav-rail-inner {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
 }
 
 /* ---- 弹窗脚部 ---- */
@@ -4205,8 +4169,8 @@ body.dialog-open .nav-rail-inner {
   flex-shrink: 0;
   height: 28px;
   padding: 0 13px;
-  font-size: var(--dy-fs-meta);
-  border-radius: var(--dy-radius-sm);
+  font-size: var(--dy-fs-body);
+  border-radius: var(--ui-radius);
 }
 
 /* 数字输入去 spinner（原 #settingsConfigSection 域规则换壳层作用域） */
@@ -4253,7 +4217,7 @@ body.dialog-open .nav-rail-inner {
   }
 
   .settings-head-desc {
-    font-size: var(--dy-fs-meta);
+    font-size: var(--dy-fs-body);
   }
 
   .settings-body {
@@ -4272,11 +4236,11 @@ body.dialog-open .nav-rail-inner {
 
 .cookie-val {
   font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text);
   background: var(--dy-surface);
   padding: 2px 8px;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   /* 长值（签名、userAgent 等）按面板宽度换行，不强制单行出横向滚动条 */
   white-space: normal;
   overflow-wrap: anywhere;
@@ -4286,21 +4250,13 @@ body.dialog-open .nav-rail-inner {
 
 
 
-/* 输入框规格与顶栏回顾控件共用（.review-config-item） */
-.bf-label {
-  color: var(--dy-text-secondary);
-  white-space: nowrap;
-  min-width: 100px;
-  font-size: var(--dy-fs-body);
-}
-
 .bf-input {
   font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
   font-size: var(--dy-fs-body);
   flex: 1;
   padding: 6px 8px;
   border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   min-width: 0;
   background: var(--dy-bg);
   color: var(--dy-text);
@@ -4347,7 +4303,7 @@ body.dialog-open .nav-rail-inner {
   overflow: hidden;
   background: var(--dy-w-04);
   border: 1px solid var(--dy-w-08);
-  border-radius: var(--dy-radius-lg);
+  border-radius: var(--ui-radius);
   transition: background var(--dy-transition), border-color var(--dy-transition);
 }
 
@@ -4391,7 +4347,7 @@ body.dialog-open .nav-rail-inner {
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   background: transparent;
   color: var(--dy-text-secondary);
   font-size: var(--dy-fs-body);
@@ -4414,7 +4370,7 @@ body.dialog-open .nav-rail-inner {
 /* 搜索应用后的结果数（关键词经显式搜索后更新；其余筛选随变更刷新） */
 .sb-count {
   flex-shrink: 0;
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text-secondary);
   white-space: nowrap;
 }
@@ -4428,7 +4384,7 @@ body.dialog-open .nav-rail-inner {
   gap: var(--dy-sp-6);
   padding: 5px 10px;
   font-size: var(--dy-fs-body);
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   background: var(--dy-w-08);
   color: var(--dy-text);
   cursor: pointer;
@@ -4448,13 +4404,6 @@ body.dialog-open .nav-rail-inner {
   text-overflow: ellipsis;
 }
 
-.sb-scope-arrow {
-  flex-shrink: 0;
-  font-size: var(--dy-fs-body);
-  color: var(--dy-text-secondary);
-  line-height: 1;
-}
-
 .sb-scope-menu {
   position: absolute;
   top: calc(100% + 4px);
@@ -4468,7 +4417,7 @@ body.dialog-open .nav-rail-inner {
   gap: var(--dy-sp-2);
   background: var(--dy-surface-elevated);
   border: 1px solid var(--dy-border);
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
   box-shadow: var(--dy-shadow-lg);
   z-index: 200;
 }
@@ -4486,7 +4435,7 @@ body.dialog-open .nav-rail-inner {
   background: transparent;
   color: var(--dy-text-secondary);
   font-size: var(--dy-fs-body);
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
@@ -4520,11 +4469,11 @@ body.dialog-open .nav-rail-inner {
   padding: 1px 7px;
   border: 1px solid var(--dy-border-light);
   border-bottom-width: 2px;
-  border-radius: var(--dy-radius-sm);
+  border-radius: var(--ui-radius);
   background: var(--dy-surface-hover);
   color: var(--dy-text);
   font-family: inherit;
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   text-align: center;
   white-space: nowrap;
 }
@@ -4548,16 +4497,11 @@ body.dialog-open .nav-rail-inner {
   }
 }
 
-/* ===== 回顾域（真实域：卡片网格 + 搜索） ===== */
-/* 回顾域无顶栏动作按钮：来源域/抽取数量/抽样入口均在回顾配置组内（随机替换/随机增加） */
-
-/* 回顾域作者批次复用作者卡布局（作品批次走默认作品网格） */
-
-/* ===== 任务坞（非模态长任务进度：同步） ===== */
+/* ===== 任务坞（非模态长任务进度：扫描/校准） ===== */
 /* 层级 150：低于详情（200）与弹窗（1000），高于网格/批量条（90）；不参与 Esc 层级 */
 .task-dock {
   position: fixed;
-  /* 导航轨已移到左侧：坞贴右缘只留 16px 间距（原 64 = 右侧 48px 导航轨 + 16） */
+  /* 坞贴视口右缘只留 16px 间距 */
   right: 16px;
   bottom: 16px;
   z-index: 150;
@@ -4567,7 +4511,7 @@ body.dialog-open .nav-rail-inner {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--dy-w-12);
-  border-radius: var(--dy-r-12);
+  border-radius: var(--ui-radius);
   background: var(--dy-surface-elevated);
   box-shadow: var(--dy-sh-lg), inset 0 1px 0 var(--dy-w-08);
   overflow: hidden;
@@ -4591,12 +4535,16 @@ body.dialog-open .nav-rail-inner {
   display: flex;
   align-items: center;
   gap: var(--dy-sp-8);
-  padding: 10px var(--dy-sp-12) 9px;
+  /* 与五区控制条同档：48 = 上下 8 + 32 内容行；左右同 --dy-bar-pad-x */
+  min-height: var(--dy-bar-h);
+  padding: var(--dy-bar-pad) var(--dy-bar-pad-x);
+  box-shadow: inset 0 -1px 0 var(--dy-w-08);
 }
 .task-dock-title {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: var(--dy-fs-body);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   letter-spacing: 0.2px;
   color: var(--dy-text);
@@ -4604,41 +4552,8 @@ body.dialog-open .nav-rail-inner {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 单任务：坞头即任务名 + 状态词；多任务：状态词下沉到各行，坞头只留任务点阵 */
-.task-dock-status {
-  display: none;
-  flex: none;
-  margin-left: 0;
-}
-.task-dock.single .task-dock-status {
-  display: inline-flex;
-  align-items: center;
-}
-.task-dock-status .sync-status-main {
-  font-size: var(--dy-fs-caption);
-  font-weight: 700;
-  letter-spacing: 0.6px;
-  color: var(--dy-text-secondary);
-}
-.task-dock-status .sync-status-suffix {
-  font-size: var(--dy-fs-caption);
-  font-weight: 600;
-  letter-spacing: 0.6px;
-  color: var(--dy-text-secondary);
-}
-.task-dock-status[data-status="running"] .sync-status-main {
-  color: var(--dy-c-purple);
-}
-.task-dock-status[data-status="queued"] .sync-status-main {
-  color: var(--dy-c-warning);
-}
-.task-dock-status[data-status="done"] .sync-status-main,
-.task-dock-status[data-status="partial"] .sync-status-main {
-  color: var(--dy-c-success);
-}
-.task-dock-status[data-status="failed"] .sync-status-main {
-  color: var(--dy-c-brand-hover);
-}
+/* 坞头恒为「任务」：任务名、状态词与进度都在条目行（1 个与多个任务同一套结构），
+   单任务只隐藏点阵 */
 .task-dock-pips {
   display: flex;
   align-items: center;
@@ -4652,7 +4567,7 @@ body.dialog-open .nav-rail-inner {
 .task-dock-pip {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   background: var(--dy-text-muted);
   flex: none;
 }
@@ -4672,7 +4587,7 @@ body.dialog-open .nav-rail-inner {
 }
 .task-dock-pip-more {
   margin-left: 2px;
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text-secondary);
 }
 @keyframes taskDockPipPulse {
@@ -4686,20 +4601,7 @@ body.dialog-open .nav-rail-inner {
 }
 .task-dock-toggle {
   flex: none;
-  width: 22px;
-  height: 22px;
   margin-left: auto;
-  border-radius: var(--dy-r-6);
-  color: var(--dy-text-secondary);
-}
-.task-dock-toggle svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 .task-dock-body {
   display: flex;
@@ -4721,21 +4623,18 @@ body.dialog-open .nav-rail-inner {
 .task-dock-item + .task-dock-item {
   border-top: 1px solid var(--dy-w-08);
 }
-/* 多任务：行首为「任务名 + 状态词 + 右侧计数」；单任务整行让给摘要（计数并入摘要行） */
+/* 行首恒为「任务名 + 状态词 + 右侧计数」；摘要独占下一行（单/多任务同一套结构） */
 .task-dock-item-head {
-  display: none;
+  display: flex;
   align-items: center;
   gap: var(--dy-sp-8);
   min-width: 0;
-}
-.task-dock.multi .task-dock-item-head {
-  display: flex;
 }
 .task-dock-item-label {
   min-width: 0;
   font-size: var(--dy-fs-body);
   font-weight: 600;
-  line-height: 1.4;
+  line-height: var(--dy-lh-body);
   color: var(--dy-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4749,13 +4648,13 @@ body.dialog-open .nav-rail-inner {
   margin-left: 0;
 }
 .task-dock-item-status .sync-status-main {
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   font-weight: 700;
   letter-spacing: 0.6px;
   color: var(--dy-text-secondary);
 }
 .task-dock-item-status .sync-status-suffix {
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   font-weight: 600;
   letter-spacing: 0.6px;
   color: var(--dy-text-secondary);
@@ -4777,7 +4676,7 @@ body.dialog-open .nav-rail-inner {
   margin-left: auto;
   flex: none;
   font-size: var(--dy-fs-body);
-  line-height: 1.35;
+  line-height: var(--dy-lh-body);
   letter-spacing: 0.2px;
   color: var(--dy-text);
 }
@@ -4811,14 +4710,14 @@ body.dialog-open .nav-rail-inner {
 }
 .task-dock-actions .task-dock-external {
   margin-right: auto;
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   color: var(--dy-text-secondary);
 }
 /* 文字动作：无底无框，文字沿用全局正文色（白），悬停加浅底；红只留给失败态与悬停中的销毁动作 */
 .task-dock-actions .dy-btn {
-  padding: 3px 9px;
+  padding: 2px 8px;
   border: 1px solid var(--dy-w-12);
-  border-radius: var(--dy-r-6);
+  border-radius: var(--ui-radius);
   background: var(--dy-w-08);
   box-shadow: none;
   font-size: var(--dy-fs-body);
@@ -4920,17 +4819,18 @@ html {
 }
 
 .domain-crumb .crumb-domain {
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
-/* 搜索框：macOS 搜索场（填充底、无描边、圆角 9、放大镜在左、清除在右） */
+/* 搜索框：macOS 搜索场（填充底、无描边、圆角 8、放大镜在左、清除在右） */
 .sb-field {
   height: var(--ui-ctl-h-lg);
   padding: 0 6px 0 8px;
   gap: 2px;
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   transition: background var(--dy-transition), box-shadow var(--dy-transition);
 }
@@ -4963,7 +4863,7 @@ html {
 .sb-input-clear {
   width: 24px;
   height: 24px;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   color: var(--ui-label-3);
 }
 
@@ -4979,16 +4879,9 @@ html {
 
 .sb-count {
   order: 3;
-  min-width: 18px;
-  height: 18px;
-  margin-left: 2px;
-  padding: 0 5px;
-  border-radius: var(--ui-r-lg);
-  background: var(--ui-fill-2);
+  margin-left: var(--dy-sp-2);
   color: var(--ui-label-2);
-  font-size: var(--dy-fs-caption);
-  line-height: 18px;
-  text-align: center;
+  font-size: var(--dy-fs-body);
   font-variant-numeric: tabular-nums;
 }
 
@@ -4996,12 +4889,13 @@ html {
   display: none;
 }
 
-/* 弹出菜单触发器（macOS/iOS 菜单按钮）：灰底、8 圆角、尾随 chevron.down */
+/* 自绘下拉触发器基础规格：顶栏类型/排序的图标触发器 `.sb-scope--icon` 在后面的
+   「顶栏图标下拉」区整块改写为纯图标规格，这里只提供共用的底 */
 .sb-scope {
   height: var(--ui-ctl-h-lg);
   padding: 6px;
   gap: 6px;
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   color: var(--ui-label);
   font-size: var(--dy-fs-body);
@@ -5016,24 +4910,6 @@ html {
   background: var(--ui-fill-2);
 }
 
-.sb-scope-arrow {
-  display: inline-flex;
-  align-items: center;
-  color: var(--ui-label-3);
-  transition: color var(--dy-transition);
-}
-
-.sb-scope:hover .sb-scope-arrow,
-.sb-scope.is-open .sb-scope-arrow {
-  color: var(--ui-label-2);
-}
-
-.sb-scope-arrow svg {
-  display: block;
-  width: 12px;
-  height: 12px;
-}
-
 .sb-scope-menu {
   /* 按选项内容取宽（max-content），仅保证不小于触发器宽度：
      长选项完整展示，浮层允许比按钮更宽 */
@@ -5041,7 +4917,7 @@ html {
   min-width: 100%;
   padding: 4px;
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-elevated);
   box-shadow: var(--dy-sh-3);
 }
@@ -5060,7 +4936,7 @@ html {
      勾选图标是绝对定位（right 4），文案区自然让位 */
   padding: 4px;
   border: 0;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   background: transparent;
   color: var(--ui-label);
   font-size: var(--dy-fs-body);
@@ -5104,116 +4980,18 @@ html {
   color: #ffffff;
 }
 
-/* ---------- 侧边栏 ---------- */
-.nav-rail {
-  padding: 8px 10px;
-  background: var(--ui-bg-panel);
-  box-shadow: inset -1px 0 0 var(--ui-separator);
-}
-
-.nav-rail-inner {
-  gap: 2px;
-}
-
-.rail-section {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.rail-section-label {
-  padding: 12px 8px 4px;
-  color: var(--ui-label-3);
-  font-size: var(--dy-fs-caption);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  line-height: 1.2;
-}
-
-.rail-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 32px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--ui-r-md);
-  background: transparent;
-  color: var(--ui-label);
-  font-family: var(--ui-font-ui);
-  font-size: var(--dy-fs-body);
-  font-weight: 500;
-  line-height: 1;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--dy-transition), color var(--dy-transition);
-}
-
-.rail-item .rail-icon {
-  width: var(--ui-icon);
-  height: var(--ui-icon);
-  flex: none;
-  opacity: 0.82;
-}
-
-.rail-item:hover {
+/* ---------- 顶栏域切换皮肤 ---------- */
+.domain-switch {
   background: var(--ui-fill-1);
 }
 
-.rail-item:active {
-  background: var(--ui-fill-2);
-}
-
-.rail-item:disabled {
-  background: transparent;
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.rail-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rail-item .rail-badge {
-  position: static;
-  flex: none;
-  margin-left: auto;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--ui-r-md);
-  background: var(--ui-accent);
-  color: #ffffff;
-  font-size: var(--dy-fs-caption);
-  font-weight: 600;
-  line-height: 16px;
-  text-align: center;
-  box-shadow: none;
-}
-
-.rail-section-foot {
-  /* 底部分组与上方分组只以留白分隔（2026-12-08 去掉 1px 发丝线，不再画 border-top）；
-     展开态基准的 margin 由收起态合并规则接管（特异性更高） */
-  margin: 6px 0 0;
-  padding: 0;
-}
-
-.domain-switch {
-  gap: 2px;
-}
-
 .ds-slider {
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
   background: var(--ui-accent-soft);
 }
 
 .ds-btn {
-  color: var(--ui-label);
+  color: var(--ui-label-2);
 }
 
 .ds-btn.active,
@@ -5221,55 +4999,10 @@ html {
 .ds-btn.active:active {
   background: transparent;
   color: var(--ui-accent-text);
-  font-weight: 600;
 }
 
-.ds-btn.active .rail-icon {
+.domain-switch .ds-btn.active svg {
   opacity: 1;
-}
-
-/* 收起态：只留图标；分区用发丝线分隔，角标缩成圆点 */
-:root[data-rail="collapsed"] .nav-rail {
-  /* 四边 8px（2026-12-08 轨宽收到 48 = 8 + 32 + 8：首枚顶 8px 起排、按钮水平居中）。
-     本规则带 :root[data-rail] 前缀，特异性高于末尾的 .nav-rail{padding:8px}——
-     改轨内边距必须改这里，只改最终层不生效 */
-  padding: 8px;
-}
-
-:root[data-rail="collapsed"] .rail-section-label,
-:root[data-rail="collapsed"] .rail-label {
-  display: none;
-}
-
-:root[data-rail="collapsed"] .rail-item {
-  justify-content: center;
-  padding: 0;
-}
-
-/* 分区留白（收起态）：「资料库 / 工具」之间与底部分组（任务 / 设置）上缘同一条规则。
-   2026-12-08 去掉分区发丝线：不再画 border-top，组间只靠 margin 6 + padding 8 = 14px
-   的空档区分，上下间距对称（border 版本曾是 6/8 并把线画在上缘，视觉重心偏上） */
-:root[data-rail="collapsed"] .rail-section + .rail-section,
-:root[data-rail="collapsed"] .rail-section-foot {
-  margin: 6px 0 0;
-  padding: 8px 0 0;
-}
-
-:root[data-rail="collapsed"] .rail-badge {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  min-width: 8px;
-  width: 8px;
-  height: 8px;
-  padding: 0;
-  border-radius: 50%;
-  font-size: 0;
-  line-height: 0;
-}
-
-:root[data-rail="collapsed"] .task-rail-entry {
-  position: relative;
 }
 
 /* ---------- 组别条 / 分段控件 ---------- */
@@ -5280,14 +5013,14 @@ html {
 .group-tabs {
   gap: 2px;
   padding: 2px;
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
 }
 
 .group-tab {
   height: 28px;
   padding: 0 12px;
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
   color: var(--ui-label-2);
   font-size: var(--dy-fs-body);
   font-weight: 500;
@@ -5327,13 +5060,13 @@ html {
 .group-tab.group-tab-fixed .group-tab-count,
 .group-tab.group-tab-fixed.active .group-tab-count {
   color: var(--ui-label-3);
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
 }
 
 .group-slider {
   top: 2px;
   bottom: 2px;
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-surface);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.04);
 }
@@ -5362,7 +5095,7 @@ body.batch-mode #mainGrid {
   padding: 6px;
   gap: 6px;
   border: 0;
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   color: var(--ui-label);
   font-size: var(--dy-fs-body);
@@ -5418,7 +5151,7 @@ body.batch-mode #mainGrid {
 .dy-btn-sm {
   height: 24px;
   padding: 4px;
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 .dy-btn svg {
@@ -5445,8 +5178,8 @@ body.batch-mode #mainGrid {
 
 #topBar .bar-icon-btn svg,
 #groupBar .bar-icon-btn svg {
-  width: 20px;
-  height: 20px;
+  width: var(--ui-icon);
+  height: var(--ui-icon);
 }
 
 .icon-btn:hover {
@@ -5459,13 +5192,13 @@ body.batch-mode #mainGrid {
 }
 
 .bar-icon-btn[aria-pressed="true"],
-.menu-item.is-open {
+#btnTaskDock.is-open {
   background: var(--ui-accent-soft);
   color: var(--ui-accent-text);
 }
 
 .bar-icon-btn[aria-pressed="true"]:hover,
-.menu-item.is-open:hover {
+#btnTaskDock.is-open:hover {
   background: var(--ui-accent-soft);
   color: var(--ui-accent-text);
 }
@@ -5481,7 +5214,7 @@ body.batch-mode #btnBatch {
   height: var(--ui-ctl-h);
   padding: 6px;
   border: 1px solid transparent;
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   color: var(--ui-label);
   font-size: var(--dy-fs-body);
@@ -5503,7 +5236,7 @@ body.batch-mode #btnBatch {
 
 .settings-num {
   height: 26px;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   border: 1px solid transparent;
 }
@@ -5519,7 +5252,7 @@ body.batch-mode #btnBatch {
 .work-card {
   background: var(--ui-bg-surface);
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
   box-shadow: var(--dy-sh-1);
   transition: border-color var(--dy-transition), box-shadow var(--dy-transition);
 }
@@ -5551,43 +5284,41 @@ body.batch-mode #btnBatch {
 
 .work-create-time {
   color: var(--ui-label-3);
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
 }
 
 .work-author-flag-following {
-  background: var(--ui-green-soft);
   color: var(--ui-green-text);
 }
 
 .work-author-flag-candidate {
-  background: var(--ui-purple-soft);
   color: var(--ui-purple-text);
 }
 
 .work-type-badge {
-  padding: 3px;
+  padding: 2px;
   border: 0;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   background: rgba(0, 0, 0, 0.55);
   color: #ffffff;
   box-shadow: none;
 }
 
-/* 批量选择：Photos 式圆形勾选 */
+/* 批量选择：Photos 式勾选框（8px 圆角方框） */
 .work-checkbox,
 .following-checkbox {
   width: 20px;
   height: 20px;
   border: 2px solid rgba(255, 255, 255, 0.9);
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   background: rgba(0, 0, 0, 0.28);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
 .work-checkbox svg,
 .following-checkbox svg {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
 }
 
 .work-checkbox:hover,
@@ -5612,7 +5343,7 @@ body.batch-mode .following-card.range-anchor {
 .following-card {
   background: var(--ui-bg-surface);
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
   box-shadow: var(--dy-sh-1);
   transition: border-color var(--dy-transition), box-shadow var(--dy-transition);
 }
@@ -5653,19 +5384,23 @@ body.batch-mode .following-card.range-anchor {
 }
 
 .sidebar-author-status {
-  background: var(--ui-green-soft);
   color: var(--ui-green-text);
-  font-size: var(--dy-fs-footnote);
+  font-size: var(--dy-fs-body);
 }
 
 .sidebar-work-item {
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-surface);
 }
 
 .sidebar-work-item:hover {
   border-color: var(--ui-separator-strong);
+}
+
+.sidebar-work-item.active,
+.sidebar-work-item.active:hover {
+  border-color: var(--ui-accent);
 }
 
 .sidebar-work-info {
@@ -5676,7 +5411,7 @@ body.batch-mode .following-card.range-anchor {
 .sidebar-work-date {
   color: var(--ui-label-3);
   /* 与作品域 .work-create-time 同一档：基础层令牌 12px 在 Apple 层收到 11px */
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
 }
 
 /* ---------- 批量条 ---------- */
@@ -5686,12 +5421,12 @@ body.batch-mode .following-card.range-anchor {
   min-height: var(--ui-bar-h);
   padding: 8px;
   gap: 4px;
-  border-radius: var(--ui-r-xl);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-elevated);
   border: 1px solid var(--ui-separator);
   box-shadow: var(--dy-sh-3);
-  max-width: calc(100vw - var(--rail-live-width, 48px) - var(--sidebar-live-width, 0px) - 24px);
-  transform: translateX(calc(-50% + (var(--rail-live-width, 48px) - var(--sidebar-live-width, 0px) - 6px) / 2));
+  max-width: calc(100vw - var(--sidebar-live-width, 0px) - 30px);
+  transform: translateX(calc(-50% - (var(--sidebar-live-width, 0px) + 6px) / 2));
 }
 
 .batch-bar-count b {
@@ -5705,7 +5440,7 @@ body.batch-mode .following-card.range-anchor {
 }
 
 .batch-bar-btn {
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
 }
 
 .batch-bar-danger {
@@ -5719,7 +5454,7 @@ body.batch-mode .following-card.range-anchor {
 .batch-bar-done {
   height: 32px;
   padding: 0 14px;
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   background: var(--ui-accent);
   color: #ffffff;
   font-weight: 600;
@@ -5737,19 +5472,20 @@ body.batch-mode .following-card.range-anchor {
   height: 96px;
   margin-bottom: 18px;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   box-shadow: none;
 }
 
 .empty-state p {
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   color: var(--ui-label);
 }
 
 .empty-state .empty-hint {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   color: var(--ui-label-3);
 }
 
@@ -5758,7 +5494,8 @@ body.batch-mode .following-card.range-anchor {
 }
 
 .error-state p {
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
 }
 
@@ -5820,8 +5557,8 @@ body.batch-mode .following-card.range-anchor {
 }
 
 #detailClose svg {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
 }
 
 .detail-nav-btn {
@@ -5835,27 +5572,27 @@ body.batch-mode .following-card.range-anchor {
 }
 
 .detail-nav-btn svg {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
 }
 
 #detailSwitcher {
   top: 50%;
-  width: 40px;
-  border-radius: var(--dy-r-pill);
+  width: 36px;
 }
 
 #detailSwitcher button {
+  width: 36px;
   height: 36px;
 }
 
 #detailSwitcher button svg {
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
 }
 
 #detailAuthorLink {
-  top: calc(50% - 90px);
+  top: calc(50% - 98px);
   right: 16px;
   width: 44px;
   height: 44px;
@@ -5863,8 +5600,8 @@ body.batch-mode .following-card.range-anchor {
 
 #detailActionRail {
   right: 20px;
-  top: calc(50% + 46px);
-  gap: 10px;
+  top: calc(50% + 54px);
+  gap: 12px;
 }
 
 .detail-rail-btn {
@@ -5873,8 +5610,8 @@ body.batch-mode .following-card.range-anchor {
 }
 
 .detail-rail-btn svg {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
 }
 
 .detail-rail-btn:hover:not(:disabled),
@@ -5904,7 +5641,7 @@ body.batch-mode .following-card.range-anchor {
   padding: 0 8px;
   gap: 8px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: var(--ui-r-2xl);
+  border-radius: var(--ui-radius);
   background: rgba(28, 28, 30, 0.72);
   box-shadow: var(--dy-sh-3);
   backdrop-filter: var(--detail-ctl-blur);
@@ -5918,7 +5655,7 @@ body.batch-mode .following-card.range-anchor {
 .detail-bar-order,
 .detail-bar-date,
 .detail-bar-counter {
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
 }
 
 #detailProgress {
@@ -5931,7 +5668,7 @@ body.batch-mode .following-card.range-anchor {
 #detailProgress .track {
   top: 5px;
   height: 3px;
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   background: rgba(255, 255, 255, 0.22);
 }
 
@@ -5959,7 +5696,7 @@ body.batch-mode .following-card.range-anchor {
 
 #noteSegs .seg {
   height: 3px;
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   background: rgba(255, 255, 255, 0.28);
 }
 
@@ -5981,7 +5718,7 @@ body.batch-mode .following-card.range-anchor {
 .dy-dialog {
   max-width: 560px;
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-2xl);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-elevated);
   box-shadow: var(--dy-sh-4);
 }
@@ -5990,7 +5727,8 @@ body.batch-mode .following-card.range-anchor {
   min-height: var(--ui-bar-h);
   padding: var(--ui-bar-pad);
   box-shadow: inset 0 -1px 0 var(--ui-separator);
-  font-size: var(--dy-fs-title);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -6003,7 +5741,7 @@ body.batch-mode .following-card.range-anchor {
 /* 无签名引导里的扩展网址：正文内嵌代码，降到元信息档并显式用等宽字体 */
 .ns-url {
   font-family: var(--ui-font-mono);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 .dy-dialog-footer {
@@ -6028,7 +5766,8 @@ body.batch-mode .following-card.range-anchor {
 
 .settings-side-title {
   padding: 16px 14px 10px;
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -6040,7 +5779,7 @@ body.batch-mode .following-card.range-anchor {
 .settings-nav-item {
   height: 30px;
   padding: 0 8px;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   color: var(--ui-label-2);
   font-size: var(--dy-fs-body);
 }
@@ -6067,14 +5806,15 @@ body.batch-mode .following-card.range-anchor {
 }
 
 .settings-head-title {
-  font-size: var(--dy-fs-title);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
 .settings-head-desc {
   color: var(--ui-label-3);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 .settings-body {
@@ -6088,14 +5828,15 @@ body.batch-mode .following-card.range-anchor {
 .settings-sec-title {
   margin: 0 2px 6px;
   color: var(--ui-label-3);
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
   font-weight: 600;
   letter-spacing: 0;
 }
 
 .settings-card {
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-surface);
 }
 
@@ -6117,7 +5858,7 @@ body.batch-mode .following-card.range-anchor {
 }
 
 .settings-row-sub {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   color: var(--ui-label-3);
 }
 
@@ -6130,7 +5871,7 @@ body.batch-mode .following-card.range-anchor {
   height: 24px;
   padding: 0 10px;
   border: 0;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   color: var(--ui-label);
   font-size: var(--dy-fs-body);
@@ -6189,7 +5930,7 @@ body.batch-mode .following-card.range-anchor {
 .settings-side-foot {
   color: var(--ui-label-3);
   font-family: var(--ui-font-mono);
-  font-size: var(--dy-fs-footnote);
+  font-size: var(--dy-fs-body);
 }
 
 /* 外观单选：右侧 18px 圆点（macOS 单选样式） */
@@ -6205,7 +5946,7 @@ body.batch-mode .following-card.range-anchor {
   height: 18px;
   margin: 0;
   border: 1.5px solid var(--ui-separator-strong);
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   background: transparent;
   cursor: pointer;
   transition: border-color var(--dy-transition), background var(--dy-transition), box-shadow var(--dy-transition);
@@ -6242,12 +5983,12 @@ body.batch-mode .following-card.range-anchor {
   max-width: 420px;
   padding: 10px 14px;
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-xl);
+  border-radius: var(--ui-radius);
   background: var(--ui-toast-bg);
   backdrop-filter: blur(20px) saturate(1.8);
   color: var(--ui-label);
   font-size: var(--dy-fs-body);
-  line-height: 1.45;
+  line-height: var(--dy-lh-body);
   text-align: left;
   box-shadow: var(--dy-sh-3);
 }
@@ -6258,7 +5999,7 @@ body.batch-mode .following-card.range-anchor {
   width: 8px;
   height: 8px;
   margin-top: 5px;
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   background: var(--ui-label-3);
 }
 
@@ -6281,24 +6022,25 @@ body.batch-mode .following-card.range-anchor {
 .toast-desc {
   margin-top: 2px;
   color: var(--ui-label-2);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 /* ---------- 任务坞 ---------- */
 .task-dock {
   width: 360px;
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-xl);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-elevated);
   box-shadow: var(--dy-sh-3);
 }
 
 .task-dock-head {
-  padding: 8px 12px;
+  min-height: var(--ui-bar-h);
+  padding: var(--ui-bar-pad) var(--ui-bar-pad-x);
+  box-shadow: inset 0 -1px 0 var(--ui-separator);
 }
 
 .task-dock-title {
-  font-size: var(--dy-fs-body);
   letter-spacing: 0;
 }
 
@@ -6357,8 +6099,8 @@ body.batch-mode .following-card.range-anchor {
      条高 52→48（= 8 + 32 + 8）、图标按钮 36→32（跟随 --ui-bar-row 自动推导）、
      工具条左右 14→12、大控件 36→32、设置行 46→38、设置内容区 28→18、
      网格边距 22→18、批量条 52→48、详情底栏 52→48。
-   不动的东西：图标字号（保持 22，收的是留白不是字形）、圆角档位（仍只用 6/8/10/12/16，胶囊另计，
-   卡片统一到 12）、配色与材质、
+   不动的东西：图标字号（保持 24，收的是留白不是字形）、圆角（2026-12-13 起全站单一 8px，五档与胶囊/正圆并档，
+   卡片同值）、配色与材质、
    媒体控件命中区（详情右缘 40 / 头像 48 / 图集箭头 56；底栏播放键随工具条 32）、开关 42×24 —— Apple 的紧凑化也是「留白先收、
    控件尺寸跟随、字形与命中目标最后才动」。
    本节是全局最后一层，属性覆盖前两层（基础规则 / Apple 皮肤层），改值只改这里。
@@ -6370,7 +6112,8 @@ body.batch-mode .following-card.range-anchor {
 }
 
 .domain-crumb .crumb-domain {
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
 }
 
 .sb-field {
@@ -6378,7 +6121,7 @@ body.batch-mode .following-card.range-anchor {
   max-width: 260px;
   height: var(--ui-ctl-h-lg);
   padding: 2px;
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
 }
 
 #searchInput {
@@ -6398,18 +6141,89 @@ body.batch-mode .following-card.range-anchor {
   height: 16px;
 }
 
-.sb-count {
-  min-width: 20px;
-  height: 20px;
-  padding: 2px;
-  border-radius: var(--ui-r-lg);
-  font-size: var(--dy-fs-caption);
-  line-height: 16px;
+/* ---------- 顶栏图标下拉（类型 / 排序） ----------
+   2026-12-15：类型/排序由「带文案胶囊 + chevron」收成图标触发器——漏斗读作筛选、
+   ↑↓ 读作排序，几何与批量/工具按钮完全同档（32×32、透明常驻、w-08 悬浮、w-12 按下），
+   顶栏尾部省掉一条「保存时间(降)」的宽度。
+   类型触发器另随选中态换角标：全部=漏斗原形、视频=漏斗+播放卡、图集=漏斗+叠页
+   （#sbType[data-work-type] 控制三张常驻 svg 的显隐，见下）。
+   选项菜单仍是 .sb-scope-menu（勾选图标、键盘导航、ARIA 全部复用 SelectMenu），
+   只是触发器不再显示文案：当前值写进 aria-label（「作品类型：视频」），
+   判读交给选中勾与角标；改了筛选/排序也不点亮触发器（保持透明常驻外观）。 */
+.sb-scope--icon {
+  width: var(--ui-bar-row);
+  height: var(--ui-bar-row);
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+  background: transparent;
+  color: var(--dy-w-72);
+  transition: background var(--dy-transition), color var(--dy-transition);
+}
+
+.sb-scope--icon:hover {
+  background: var(--ui-fill-1);
+  color: var(--ui-label);
+}
+
+.sb-scope--icon:active {
+  background: var(--ui-fill-2);
+}
+
+.sb-scope--icon.is-open {
+  background: var(--ui-fill-2);
+  color: var(--ui-label);
+}
+
+.sb-scope--icon .sb-scope-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sb-scope--icon .sb-scope-icon svg {
+  display: block;
+  width: var(--ui-icon);
+  height: var(--ui-icon);
+}
+
+/* 类型筛选触发器随选中态换图：三张 svg 常驻、按 #sbType[data-work-type] 纯 CSS 显隐
+   （全部=漏斗原形 / 视频=漏斗+播放卡 / 图集=漏斗+叠页；属性由 SearchBar.syncFilterUI 写）。
+   以 ID 起头压过上方 .sb-scope--icon .sb-scope-icon svg 的 display:block */
+#sbType .sb-scope-icon svg {
+  display: none;
+}
+
+#sbType[data-work-type="all"] .sb-type-all,
+#sbType[data-work-type="video"] .sb-type-video,
+#sbType[data-work-type="note"] .sb-type-note {
+  display: block;
+}
+
+/* 值文案只留文本节点给 SelectMenu.sync 读写（读屏由 aria-label 承担），不占视觉位置 */
+.sb-scope--icon .sb-scope-value {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 32px 触发器下菜单宽度只剩 max-content（旧文案下拉比选项宽，天然给勾留了富余）；
+   选中勾是绝对定位（right 4 + 12 宽），必须给选项补 20px 右内距，否则勾压住末字。
+   菜单不设最小宽度：三五个字的短选项（全部/视频/图集）就该是窄菜单，
+   撑到固定宽度只会让「全部」右边空出一大片，与内容不匹配 */
+.sb-scope--icon .sb-scope-option {
+  padding-right: 20px;
 }
 
 /* ---------- 组别条 / 分段控件 ---------- */
 .group-tabs {
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
 }
 
 .group-tab {
@@ -6417,7 +6231,7 @@ body.batch-mode .following-card.range-anchor {
      32 时正好顶满内容行，视觉上把组别条撑成第二根「粗条」 */
   height: 28px;
   padding: 6px;
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
   font-size: var(--dy-fs-body);
 }
 
@@ -6425,18 +6239,18 @@ body.batch-mode .following-card.range-anchor {
 .group-tab.active .group-tab-count,
 .group-tab.group-tab-fixed .group-tab-count,
 .group-tab.group-tab-fixed.active .group-tab-count {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 .group-slider {
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
 }
 
 /* ---------- 工具条按钮 ---------- */
 .bar-icon-btn {
   width: var(--ui-bar-row);
   height: var(--ui-bar-row);
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
 }
 
 .bar-icon-btn svg,
@@ -6446,10 +6260,11 @@ body.batch-mode .following-card.range-anchor {
   height: var(--ui-icon);
 }
 
-/* ---------- 顶栏工具菜单（校准 / 同步 / 更多） ----------
+/* ---------- 顶栏工具菜单（校准 / 扫描 / 更多） ----------
    2026-12-08 由左导航轨「工具」分组迁入顶栏右端：触发器一枚图标按钮，弹出面板是
-   一行同规格图标按钮（3 × 32 + 2 × 2 间距 + 2 × 4 内边距 + 2 × 1 描边 = 110 × 42），
-   贴触发器右缘向左展开；按钮沿用控制条纯图标规则，面板只补浮层底色/描边/投影 */
+   纵向动作菜单——浮层与顶栏下拉 .sb-scope-menu 同规格（elevated 表面、4 内距 + 2 间距、
+   贴触发器右缘向左下展开）；菜单项是三枚纯图标按钮，沿用控制条纯图标规则（32×32、
+   悬浮/按下反馈），是动作而非单选项，不挂勾选图标 */
 .tool-menu {
   position: relative;
   display: flex;
@@ -6458,17 +6273,17 @@ body.batch-mode .following-card.range-anchor {
 
 .tool-menu-panel {
   position: absolute;
-  /* 触发器底缘 40 + 16 = 56：面板上缘距顶栏底线 8px，读作独立浮层而不是贴在条上
-     （触发器的 8px 恰好等于顶栏下内边距，只写 +8 会正好贴上底线） */
-  top: calc(100% + 16px);
+  top: calc(100% + 4px);
   right: 0;
-  z-index: 5;
+  z-index: 200;
   display: flex;
-  align-items: center;
-  gap: 2px;
+  flex-direction: column;
+  gap: var(--dy-sp-2);
+  width: max-content;
+  min-width: 100%;
   padding: 4px;
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-elevated);
   box-shadow: var(--dy-sh-3);
 }
@@ -6487,47 +6302,7 @@ body.batch-mode .following-card.range-anchor {
 .tool-menu-panel .bar-icon-btn {
   width: var(--ui-bar-row);
   height: var(--ui-bar-row);
-  border-radius: var(--ui-r-md);
-}
-
-/* ---------- 左侧导航轨 ---------- */
-.nav-rail {
-  /* 轨宽 48 = 8 + 32 + 8：2026-12-08 由 60 收到 48，左右留白与顶栏上下留白同为 8px；
-     按钮仍水平居中（48 − 32 = 16，两侧各 8），hover 药丸不再离窗口边线过远 */
-  padding: 8px;
-}
-
-.rail-section-label {
-  padding: 8px;
-  font-size: var(--dy-fs-caption);
-}
-
-.rail-item {
-  height: 32px;
-  gap: 10px;
-  padding: 6px;
-  border-radius: var(--ui-r-md);
-  font-size: var(--dy-fs-body);
-}
-
-.rail-item .rail-icon {
-  width: var(--ui-icon);
-  height: var(--ui-icon);
-}
-
-.rail-item .rail-badge {
-  min-width: 18px;
-  height: 18px;
-  padding: 2px;
-  border-radius: var(--ui-r-md);
-  font-size: var(--dy-fs-caption);
-  line-height: 14px;
-}
-
-.rail-section-foot {
-  /* 仅展开态参考值：收起态被上方 :root[data-rail="collapsed"] 合并规则覆盖 */
-  margin-top: 8px;
-  padding: 0;
+  border-radius: var(--ui-radius);
 }
 
 /* ---------- 主网格 / 卡片 ---------- */
@@ -6542,12 +6317,12 @@ body.batch-mode #mainGrid {
   padding-bottom: 100px;
 }
 
-/* 三类卡片圆角统一口径：主网格作品卡 / 作者卡 / 侧栏作品卡同为 12px
-   （侧栏基础层 --dy-radius 与 Apple 层的 --ui-r-md 均为 8px，由本层收口，2026-12-08） */
+/* 三类卡片圆角统一口径：主网格作品卡 / 作者卡 / 侧栏作品卡同为 8px
+   （2026-12-13 全站收为单一 --ui-radius，本层口径即全局口径） */
 .work-card,
 .following-card,
 .sidebar-work-item {
-  border-radius: var(--ui-r-xl);
+  border-radius: var(--ui-radius);
 }
 
 .work-author {
@@ -6565,12 +6340,12 @@ body.batch-mode #mainGrid {
 /* 高度/内边距已与作品卡 .work-info 共用 --dy-card-info-height / --dy-card-pad-*，
    本层不再覆写（2026-12-08 对齐，原 28px / padding 2px 已删除）；只保留紧凑档字号 */
 .sidebar-work-info {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   line-height: 18px;
 }
 
-/* 日期文本与作品域 .work-create-time 完全同款：字号 11px 已在 Apple 层落定，
-   本层只把行高收到 18px（原侧栏专属的 12px 字号已删除，2026-12-08 对齐） */
+/* 日期文本与作品域 .work-create-time 同款：字号统一走 Body 13px，
+   本层只把行高收到 18px，不再保留侧栏专属小字号 */
 .sidebar-work-date {
   line-height: 18px;
 }
@@ -6581,7 +6356,7 @@ body.batch-mode #mainGrid {
   min-height: 48px;
   padding: 8px;
   gap: 6px;
-  border-radius: var(--ui-r-xl);
+  border-radius: var(--ui-radius);
 }
 
 .batch-bar-count {
@@ -6599,12 +6374,12 @@ body.batch-mode #mainGrid {
 .batch-bar-btn {
   min-width: 32px;
   height: 32px;
-  border-radius: var(--ui-r-md);
+  border-radius: var(--ui-radius);
 }
 
 .batch-bar-btn svg {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
 }
 
 .batch-bar-done {
@@ -6614,19 +6389,23 @@ body.batch-mode #mainGrid {
 }
 
 /* ---------- 空态 ---------- */
+/* 图示容器取正圆（2026-12-13）：与详情层那批圆形控件同属正圆例外；
+   104px 边长上 8px 圆角读作「没收边的方卡」，与圆形控件不成套 */
 .empty-state .empty-icon {
   width: 104px;
   height: 104px;
   margin-bottom: 20px;
+  border-radius: var(--ui-radius-circle);
 }
 
 .empty-state p,
 .error-state p {
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
 }
 
 .empty-state .empty-hint {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 /* ---------- 详情层 ---------- */
@@ -6666,22 +6445,23 @@ body.batch-mode #mainGrid {
 
 #detailSwitcher {
   top: calc((100% - var(--dy-bar-h)) / 2);
-  width: 44px;
-  /* 44px 胶囊右缘 20：圆心 W−42，与 48px 头像、40px 操作列同轴 */
-  right: 20px;
+  width: 40px;
+  /* 40px 圆钮右缘 22：中心 W−42，与 48px 头像、40px 操作列同轴 */
+  right: 22px;
 }
 
 #detailSwitcher button {
+  width: 40px;
   height: 40px;
 }
 
 #detailSwitcher button svg {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
 }
 
 #detailAuthorLink {
-  top: calc((100% - var(--dy-bar-h)) / 2 - 101px);
+  top: calc((100% - var(--dy-bar-h)) / 2 - 106px);
   right: 18px;
   width: 48px;
   height: 48px;
@@ -6689,7 +6469,7 @@ body.batch-mode #mainGrid {
 
 #detailActionRail {
   right: 22px;
-  top: calc((100% - var(--dy-bar-h)) / 2 + 53px);
+  top: calc((100% - var(--dy-bar-h)) / 2 + 58px);
   gap: 12px;
 }
 
@@ -6699,8 +6479,8 @@ body.batch-mode #mainGrid {
 }
 
 .detail-rail-btn svg {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
 }
 
 #detailBottomBar {
@@ -6708,7 +6488,6 @@ body.batch-mode #mainGrid {
   height: 48px;
   padding: 8px;
   gap: 8px;
-  border-radius: var(--dy-r-pill);
 }
 
 .detail-bar-text {
@@ -6719,7 +6498,7 @@ body.batch-mode #mainGrid {
 .detail-bar-order,
 .detail-bar-date,
 .detail-bar-counter {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 #detailProgress {
@@ -6755,7 +6534,8 @@ body.batch-mode #mainGrid {
 }
 
 .dy-dialog-header {
-  font-size: var(--dy-fs-title);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
 }
 
 .dy-dialog-body {
@@ -6775,7 +6555,8 @@ body.batch-mode #mainGrid {
 
 .settings-side-title {
   padding: 12px;
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
 }
 
 .settings-nav {
@@ -6785,12 +6566,8 @@ body.batch-mode #mainGrid {
 .settings-nav-item {
   height: 32px;
   padding: 6px;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   font-size: var(--dy-fs-body);
-}
-
-.settings-nav-group + .settings-nav-group {
-  margin-top: 12px;
 }
 
 .settings-main-head {
@@ -6798,11 +6575,12 @@ body.batch-mode #mainGrid {
 }
 
 .settings-head-title {
-  font-size: var(--dy-fs-title);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
 }
 
 .settings-head-desc {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 .settings-body {
@@ -6812,11 +6590,12 @@ body.batch-mode #mainGrid {
 
 .settings-sec-title {
   margin: 0 2px 7px;
-  font-size: var(--dy-fs-section);
+  font-size: var(--dy-fs-title-3);
+  line-height: var(--dy-lh-title-3);
 }
 
 .settings-card {
-  border-radius: var(--ui-r-xl);
+  border-radius: var(--ui-radius);
 }
 
 .settings-row {
@@ -6836,7 +6615,7 @@ body.batch-mode #mainGrid {
 }
 
 .settings-row-sub {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 .settings-row-value {
@@ -6874,7 +6653,7 @@ body.batch-mode #mainGrid {
 }
 
 .settings-side-foot {
-  font-size: var(--dy-fs-footnote);
+  font-size: var(--dy-fs-body);
 }
 
 .appearance-radio {
@@ -6896,7 +6675,7 @@ body.batch-mode #mainGrid {
   gap: 10px;
   max-width: 440px;
   padding: 12px;
-  border-radius: var(--ui-r-xl);
+  border-radius: var(--ui-radius);
   font-size: var(--dy-fs-body);
 }
 
@@ -6907,21 +6686,18 @@ body.batch-mode #mainGrid {
 }
 
 .toast-desc {
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 /* ---------- 任务坞 ---------- */
 .task-dock {
   width: 380px;
-  border-radius: var(--ui-r-xl);
+  border-radius: var(--ui-radius);
 }
 
 .task-dock-head {
-  padding: 10px;
-}
-
-.task-dock-title {
-  font-size: var(--dy-fs-body);
+  min-height: var(--ui-bar-h);
+  padding: var(--ui-bar-pad) var(--ui-bar-pad-x);
 }
 
 .task-dock-item {
@@ -6962,7 +6738,7 @@ body.batch-mode #mainGrid {
   width: 100%;
   max-width: none;
   /* 与顶栏同一组令牌：条高 --ui-bar-h(48)、内距 --ui-bar-pad(8)、按钮行 --ui-bar-row(32)，
-     左导航轨宽同为 48 —— 三处共用同一模数，密度档调值自动同步 */
+     共用同一模数，密度档调值自动同步 */
   height: var(--ui-bar-h);
   padding: var(--ui-bar-pad);
   display: grid;
@@ -6970,10 +6746,9 @@ body.batch-mode #mainGrid {
   grid-template-areas: "play meta tools actions";
   column-gap: 0;
   align-items: center;
-  /* 48 = 8 + 32 + 8，与顶栏同模数（左导航轨宽也是 48）：顶线改画 inset 阴影
-     （与顶栏同一做法，不占布局高度），内容盒正好 32 = 按钮行高，纯图标按钮
-     与左导航轨同为 32×32 + 22px 图标。align-content 仅作兜底：若再放入高于 32
-     的控件，缺省 start 会让整行下沉 */
+  /* 48 = 8 + 32 + 8，与顶栏同模数：顶线改画 inset 阴影（与顶栏同一做法，不占布局高度），
+     内容盒正好 32 = 按钮行高，纯图标按钮与顶栏同为 32×32 + 24px 图标。
+     align-content 仅作兜底：若再放入高于 32 的控件，缺省 start 会让整行下沉 */
   align-content: center;
   border: 0;
   border-radius: 0;
@@ -6982,7 +6757,7 @@ body.batch-mode #mainGrid {
   backdrop-filter: blur(24px) saturate(180%);
 }
 
-/* 播放/暂停钉最左，与底栏其余纯图标按钮同档：32×32、8px 圆角、22px 图标（同左导航轨），
+/* 播放/暂停钉最左，与底栏其余纯图标按钮同档：32×32、8px 圆角、24px 图标（同顶栏按钮），
    常态只显示白色字形，hover/focus 才浮出方形 wash（2026-12-08 取消 40px 圆钮） */
 #detailPlayBtn {
   grid-area: play;
@@ -7025,7 +6800,7 @@ body.batch-mode #mainGrid {
   top: auto;
   bottom: 0;
   height: 2px;
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   background: rgba(255, 255, 255, 0.18);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
@@ -7050,7 +6825,7 @@ body.batch-mode #mainGrid {
 #noteSegs .seg {
   position: relative;
   height: 2px;
-  border-radius: var(--dy-r-pill);
+  border-radius: var(--ui-radius);
   background: rgba(255, 255, 255, 0.2);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   overflow: visible;
@@ -7103,7 +6878,7 @@ body.batch-mode #mainGrid {
   margin-right: 12px;
   font-size: var(--dy-fs-body);
   font-weight: 600;
-  line-height: 1.2;
+  line-height: var(--dy-lh-body);
   color: var(--dy-c-white);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -7125,8 +6900,8 @@ body.batch-mode #mainGrid {
   flex: 0 0 auto;
   margin: 0;
   padding: 0;
-  font-size: var(--dy-fs-caption);
-  line-height: 1.2;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
   color: var(--dy-w-55);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -7137,8 +6912,8 @@ body.batch-mode #mainGrid {
   content: "·";
   margin: 0 6px;
   color: var(--dy-w-35);
-  font-size: var(--dy-fs-meta);
-  line-height: 1.2;
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
 }
 
 /* 右侧功能组：音量/循环，不再包中心胶囊；与 meta 文本之间留 12px */
@@ -7168,11 +6943,10 @@ body.batch-mode #mainGrid {
   box-shadow: none;
 }
 
-/* 底栏纯图标按钮与左导航轨同档：32 方钮 + 8px 圆角 + 22px 图标（--ui-icon），不做圆形。
-   图标尺寸由 .bar-icon-btn svg 统一给出（--ui-icon，与左栏同一令牌），圆角同全局 8px，
-   与 .rail-item 完全同值 */
+/* 底栏纯图标按钮与控制条同档：32 方钮 + 8px 圆角 + 24px 图标（--ui-icon），不做圆形。
+   图标尺寸由 .bar-icon-btn svg 统一给出（--ui-icon），圆角同全局 8px */
 #detailBottomBar .bar-icon-btn {
-  border-radius: var(--dy-radius);
+  border-radius: var(--ui-radius);
 }
 
 .detail-bar-counter {
@@ -7223,34 +6997,16 @@ body.batch-mode #mainGrid {
 
 /* ============================================================
    工具弹窗 · Apple 风格重构（2026-12-09）
-   三个分组卡片（清理 / 按主页链接入库 / 反查作者主页）；
-   动作钮为 24px tinted 次级钮，清理用红字破坏性色，强调色只跟随焦点行。
+   分组卡片（按主页链接入库 / 反查作者主页；2026-12-16 清理分区迁入顶栏工具菜单）；
+   动作钮为 24px tinted 次级钮，强调色只跟随焦点行。
    令牌全部沿用现有 --ui-* / --dy-*，不新增颜色、字号、圆角。
    结构与类名见 options.html #toolDialogTemplate。
    ============================================================ */
 
 /* ---------- 弹窗内边距 + 内容区底色 ----------
-   分组卡片（surface）必须落在比它低一档的底色上才成立：浅色=白卡压浅灰、
-   深色=#2c2c2e 卡压 #1c1c1e。弹窗自身是 elevated，若不给 body 换底，
-   卡片与弹窗同色，只剩发丝线。换底后 body 的直角会顶破 16px 圆角：
-   给弹窗裁一刀 + body 底角跟弧 */
-.dy-dialog:has(.tool-panel) {
-  overflow: hidden;
-}
-
-/* 标题与正文左缘对齐：header 默认左右 8px，body 已提到 20px，差 12px 会看出来。
-   只补左侧；右侧关闭钮仍是 8px（32px 圆钮 + 24px 图标，视觉内缩 12px） */
-.dy-dialog:has(.tool-panel) .dy-dialog-header {
-  padding-left: 20px;
-}
-
-.dy-dialog-body:has(> .tool-panel) {
-  padding: 16px 20px 18px;
-  border-radius: 0 0 calc(var(--ui-r-2xl) - 1px) calc(var(--ui-r-2xl) - 1px);
-  background: var(--ui-bg-canvas);
-}
-
-/* ---------- 分组：macOS 系统设置式的 inset grouped list ---------- */
+   工具弹窗不覆写 .dy-dialog 的框架/正文底色：header、body 与普通弹窗同一套
+   （正文 12px、弹窗表面色）。分组卡片沿用 .settings-card 的 surface + separator，
+   只保留工具弹窗自己的纵向分区节奏。 */
 .tool-panel {
   display: flex;
   flex-direction: column;
@@ -7267,7 +7023,7 @@ body.batch-mode #mainGrid {
 .tool-sec-title {
   margin: 0 2px 6px;
   color: var(--ui-label-3);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   font-weight: 600;
   letter-spacing: 0;
 }
@@ -7276,14 +7032,14 @@ body.batch-mode #mainGrid {
 .tool-sec-note {
   margin: 6px 2px 0;
   color: var(--ui-label-3);
-  font-size: var(--dy-fs-caption);
+  font-size: var(--dy-fs-body);
   line-height: 1.5;
 }
 
-/* 卡片：发丝描边 + 10px 圆角，内部靠 1px 分隔线切行 */
+/* 卡片：发丝描边 + 8px 圆角，内部靠 1px 分隔线切行 */
 .tool-card {
   border: 1px solid var(--ui-separator);
-  border-radius: var(--ui-r-lg);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg-surface);
 }
 
@@ -7307,25 +7063,10 @@ body.batch-mode #mainGrid {
   background: var(--ui-separator);
 }
 
-/* 说明型行（清理）：标题 + 副标题堆叠，右侧动作钮垂直居中 */
-.tool-row-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
 .tool-row-label {
   color: var(--ui-label);
   font-size: var(--dy-fs-body);
-  line-height: 1.3;
-}
-
-.tool-row-sub {
-  color: var(--ui-label-3);
-  font-size: var(--dy-fs-meta);
-  line-height: 1.3;
+  line-height: var(--dy-lh-body);
 }
 
 /* 输入型行（入库 / 反查）：固定 64px 标签列，让三条输入框左缘对齐 */
@@ -7333,7 +7074,7 @@ body.batch-mode #mainGrid {
   flex: none;
   width: 64px;
   color: var(--ui-label-2);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
 }
 
 /* ---------- 文本输入：28 高、无边框填充、3px 焦点环 ---------- */
@@ -7343,7 +7084,7 @@ body.batch-mode #mainGrid {
   height: 28px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   color: var(--ui-label);
   font-family: inherit;
@@ -7379,7 +7120,7 @@ body.batch-mode #mainGrid {
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: var(--ui-r-sm);
+  border-radius: var(--ui-radius);
   background: var(--ui-fill-1);
   color: var(--ui-label);
   font-family: inherit;
@@ -7403,19 +7144,9 @@ body.batch-mode #mainGrid {
   cursor: default;
 }
 
-/* 破坏性动作：红字不填色（HIG：破坏性只染文字，不抢主色） */
-.tool-action-danger {
-  color: var(--ui-red-text);
-}
-
-.tool-action-danger:hover:not(:disabled) {
-  background: var(--ui-red-soft);
-  color: var(--ui-red-text);
-}
-
 /* 强调色只跟随焦点：行被激活时该行按钮才变成 tinted accent，
    全弹窗同一时刻最多一个蓝，取代原来 7 个实心蓝 */
-.tool-row:focus-within .tool-action:not(.tool-action-danger):not(:disabled) {
+.tool-row:focus-within .tool-action:not(:disabled) {
   background: var(--ui-accent-soft);
   color: var(--ui-accent-text);
 }
@@ -7439,7 +7170,7 @@ body.batch-mode #mainGrid {
   height: 12px;
   border: 1.5px solid var(--ui-label-3);
   border-top-color: transparent;
-  border-radius: 50%;
+  border-radius: var(--ui-radius);
   animation: tool-spin 0.7s linear infinite;
 }
 
@@ -7466,7 +7197,7 @@ body.batch-mode #mainGrid {
   min-width: 0;
   overflow: hidden;
   color: var(--ui-accent-text);
-  font-size: var(--dy-fs-meta);
+  font-size: var(--dy-fs-body);
   text-decoration: none;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7482,7 +7213,6 @@ body.batch-mode #mainGrid {
     flex-wrap: wrap;
   }
 
-  .tool-row-text,
   .tool-row-label-fixed {
     flex: 1 0 100%;
     width: auto;
@@ -7490,5 +7220,63 @@ body.batch-mode #mainGrid {
 
   .tool-field {
     flex: 1 1 auto;
+  }
+}
+
+/* ---------- 丢库提醒（backup-notice.js）：底部居中浮层，固定定位、不占网格布局。
+   水平居中基准与批量条同款（按右侧作品栏宽度修正），右侧避让任务坞；
+   批量模式下抬到批量条之上 ---------- */
+.backup-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(calc(-50% - var(--sidebar-live-width, 0px) / 2));
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  gap: var(--dy-sp-8);
+  width: max-content;
+  max-width: clamp(320px, calc(100vw - 840px), 720px);
+  padding: var(--dy-sp-8) var(--dy-sp-12);
+  border: 1px solid var(--dy-c-warning);
+  border-radius: var(--ui-radius);
+  background: var(--dy-surface-elevated);
+  box-shadow: var(--dy-sh-lg);
+  color: var(--dy-text);
+  font-size: var(--dy-fs-body);
+  line-height: var(--dy-lh-body);
+}
+
+/* 显隐即时切换（无过渡动画）：hidden 直接 display:none */
+.backup-notice.hidden {
+  display: none;
+}
+
+.backup-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.backup-notice .dy-btn {
+  flex: 0 0 auto;
+}
+
+body.batch-mode .backup-notice {
+  bottom: 84px;
+}
+
+/* 窄窗口：max-width 被压到下限后，文字夹在两个按钮之间只剩几个字一行。改为文字独占上方、
+   两个按钮换到下一行右对齐 */
+@media (max-width: 1280px) {
+  .backup-notice {
+    flex-wrap: wrap;
+  }
+
+  .backup-notice-text {
+    flex: 1 1 100%;
+  }
+
+  .backup-notice .dy-btn:first-of-type {
+    margin-left: auto;
   }
 }

@@ -35,6 +35,8 @@ manifest content_scripts
 - `stripSdkKeys` 移除 `a_bogus`、`timestamp`、`x-secsdk-web-signature`、`msToken`、`verifyFp`、`fp`、`uifid`。
 - `stripPageKeys` 移除 `offset`、`count`、`cursor*`、`max_*`、`min_*`。
 
+`msToken` 在 `stripSdkKeys` 之前由 `MsTokenPush` 旁路捕获：只要 `/aweme/v1/web/` 请求 query 带 `msToken`，就节流派发 `DY_CAPTURE_MSTOKEN_PUSH`，由 `content.js` 转 `PUSH_MSTOKEN` 落库。它是页面当前会话正在使用的真 token，不依赖 `bytedance.com` Cookie 读取权限。
+
 **捕获的签名不能复用。** 预塞旧 `x-secsdk-web-signature` 会让页面包装器认为“已签”，不再重签，服务端按过期签名拒绝。正确做法是只合并业务/环境参数，让页面 `fetch` 包装器注入新签名。
 
 端点族兜底：`profile` 无专属捕获时按 `profile → following → post → favorite → collection` 取签名源；每一环都必须 `stripSdkKeys`。
@@ -47,6 +49,8 @@ manifest content_scripts
 - `x-secsdk-csrf-token`
 
 供 background 的独立模式点赞材料复用。抓头失败绝不影响页面请求。
+
+`GuardCapture.readMaterials()` 把 localStorage 四项签名材料与最近 dtrait/csrf 拼成同一份快照，`CAPTURE_FAVORITE_GUARD` 响应与页面就绪推送共用该口径（推送流程见 [05](./05-independent-mode.md) 6.2）。
 
 ### 2.3 ApiClient
 
@@ -91,6 +95,7 @@ manifest content_scripts
 在播放器右侧 `xg-right-grid` 注入“保存”按钮：
 
 - `MutationObserver` 监听 `.basePlayerContainer`，防抖 100ms；连续未命中按 100/250/500ms 退避，2s 兜底补扫。
+- 注入后用 `align-self: center` 做基线居中，再量同排原生图标可见图形（`svg/img`）的垂直中心，以内联 `top` 补齐差值（搜索页原生图标比 40px 行几何中心低约 5px）。
 - 从 React fiber 找 `awemeInfo`；找不到再向上找容器 fiber。
 - 按钮点击派发 `DY_BUTTON_CLICK`，由 `WorkSaver` 处理。
 - 按钮还承载记录状态角标：
@@ -123,12 +128,16 @@ manifest content_scripts
 - 每条请求带唯一 `requestId`；结果事件只回匹配的 `requestId`。
 - 超时先摘 listener，再回 `{ ok:false, error:"TIMEOUT" }`。
 - 长任务（作者作品分页、关注/点赞/收藏分页、取消）在 `inject.js` 侧登记 `TaskController`，可通过 `CANCEL_REQUEST` 精确中断在途页。
+- 反向推送：页面 `DY_CAPTURE_FAVORITE_GUARD_PUSH` → `content.js` 的 `GuardPusher` → `PUSH_FAVORITE_GUARD`（无 `requestId`，用于打开抖音页后自动刷新签名材料）。
+- 反向推送：页面 `DY_CAPTURE_MSTOKEN_PUSH` → `content.js` 的 `MsTokenPusher` → `PUSH_MSTOKEN`（无 `requestId`，用于把页面请求 query 里的真 msToken 落库）。
 
 ## 4. content.js 的职责
 
 | 模块 | 职责 |
 |---|---|
 | `ContentBridge` | 消息 ↔ 页面事件；`CANCEL_REQUEST` 精确中断 |
+| `GuardPusher` | 页面材料就绪推送：`DY_CAPTURE_FAVORITE_GUARD_PUSH` → `PUSH_FAVORITE_GUARD` |
+| `MsTokenPusher` | 页面 msToken 旁路推送：`DY_CAPTURE_MSTOKEN_PUSH` → `PUSH_MSTOKEN` |
 | `CaptureCache` | 页面捕获作品 LRU（200 条，裁到 150），按 `awemeId` 补全保存信息 |
 | `RecordStatus` | 状态查询 30s TTL、200 条 LRU、in-flight 去重；保存/候选成功即时回写 |
 | `WorkSaver` | 点击保存：补视频链接 → `SAVE_WORKS` → toast + 本地缓存标记 |

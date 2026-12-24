@@ -10,6 +10,14 @@ import { computeLocalBrowserFeatures } from "./browser-features.js";
 // uifid/odin_tt 是签名输入，必须与服务端校验用的会话参数一致）
 const JAR_IDENTITY_COOKIE_NAMES = new Set(["webid", "UIFID", "odin_tt"]);
 
+// msToken 可信来源：浏览器 Cookie（cookie）、mssdk 兑换（mssdk）、页面请求捕获（page）。
+// 旧版本可能写入随机兜底值但没有 source，一律视为不可信并清除。
+const MS_TOKEN_TRUSTED_SOURCES = new Set(["cookie", "mssdk", "page"]);
+// 无 token 的负缓存 TTL：一次失败不再锁死整个 SW 生命周期（页面加载会重试，
+// 但 SW 可能长期存活；60s 后允许同生命周期内再走一次真实来源）。
+const MS_TOKEN_MISS_TTL = 60000;
+const MS_TOKEN_MIN_LENGTH = 16;
+
 // ---------- Credentials ----------
 // 客户端凭据、特性、Cookie 与缓存时间戳的读写与刷新；持有 ABogus 实例与时钟偏移。
 // 独立请求链的凭据读取走 SW 内存镜像（每请求 7-9 次串行 chrome.* IPC 是独立模式慢于
@@ -41,6 +49,7 @@ class Credentials {
   #bfCache; // browserFeatures（对象或 null=storage 无值）
   #cookieCache; // savedCookie 字符串（请求本体 Cookie 由 credentials:"include" 实时附带，不经此值）
   #msTokenCache; // savedMsToken 字符串
+  #msTokenCacheAt = 0; // 上次 msToken 解析时刻（负缓存 TTL 用）
   #savedWebIdCache; // savedWebId 字符串
   #jarCache; // jar 三键 { webid, uifid, odin_tt }（""=jar 无此 cookie）
 
@@ -51,7 +60,11 @@ class Credentials {
       if (area !== "local") return;
       if ("browserFeatures" in changes) this.#bfCache = undefined;
       if ("savedCookie" in changes) this.#cookieCache = undefined;
-      if ("savedMsToken" in changes || "savedMsTokenSource" in changes) this.#msTokenCache = undefined;
+      if ("savedMsToken" in changes || "savedMsTokenSource" in changes) {
+        // 只失效值，不清 #msTokenCacheAt：负缓存写入 storage 时也会触发本监听，
+        // 清时间戳会让「无 token」的 60s TTL 失效、每次读都重试兑换。
+        this.#msTokenCache = undefined;
+      }
       if ("savedWebId" in changes) this.#savedWebIdCache = undefined;
     });
     chrome.cookies.onChanged.addListener((changeInfo) => {
@@ -173,11 +186,22 @@ class Credentials {
   }
 
   async fetchMsToken() {
+    // 页面 SDK 与 mssdk 都把 msToken 签发在 bytedance.com 域；优先读该 jar。
+    // 打开过抖音页面后通常已有现成 token，不必每次冷启动都 POST 兑换（也避开
+    // 「mssdk 签发成功但读回无权限」的窗口）。manifest 必须包含
+    // *://*.bytedance.com/*，否则 chrome.cookies 会按 Cookie 自身域过滤掉。
+    try {
+      const bytedanceCookies = await chrome.cookies.getAll({ domain: "bytedance.com", name: "msToken" });
+      const token = bytedanceCookies.find((c) => c.value)?.value;
+      if (token) return token;
+    } catch (e) {
+      console.warn("[DY] read bytedance msToken failed:", e?.message);
+    }
+
     try {
       const browserCookies = await chrome.cookies.getAll({ domain: "douyin.com", name: "msToken" });
-      if (browserCookies.length > 0 && browserCookies[0].value) {
-        return browserCookies[0].value;
-      }
+      const token = browserCookies.find((c) => c.value)?.value;
+      if (token) return token;
     } catch {}
 
     try {
@@ -224,7 +248,16 @@ class Credentials {
         return "";
       }
       const fresh = await chrome.cookies.getAll({ domain: "bytedance.com", name: "msToken" });
-      return fresh[0]?.value || "";
+      const freshToken = fresh.find((c) => c.value)?.value || "";
+      if (!freshToken) {
+        // getAll 对无权限的域是「返回空」而不是抛错，必须显式提示，否则表现为
+        // 「兑换成功但没有 token」。新增权限后需在扩展管理页重新加载并接受。
+        console.warn(
+          "[DY] mint msToken: mssdk 已响应但未读到 bytedance.com Cookie；" +
+            "请确认 manifest host_permissions 含 *://*.bytedance.com/* 且已接受新增权限",
+        );
+      }
+      return freshToken;
     } catch (e) {
       console.warn("[DY] mint msToken failed:", e?.message);
       return "";
@@ -232,16 +265,23 @@ class Credentials {
   }
 
   async getMsToken() {
+    // 负缓存 TTL：同一次失败不能让 SW 在存活期间永远返回空；过期后重新走真实来源。
+    if (this.#msTokenCache === "" && Date.now() - this.#msTokenCacheAt < MS_TOKEN_MISS_TTL) {
+      return "";
+    }
+    if (this.#msTokenCache === "") this.#msTokenCache = undefined;
+
     if (this.#msTokenCache === undefined) {
       const { savedMsToken, savedMsTokenSource } = await chrome.storage.local.get([
         "savedMsToken",
         "savedMsTokenSource",
       ]);
-      // 只接受真实来源：页面/浏览器 Cookie（cookie）或 mssdk 兑换（mssdk）。
-      // 旧版本可能把随机兜底值写进 savedMsToken；没有 source 的一律视为不可信并清除。
-      const trusted = savedMsTokenSource === "cookie" || savedMsTokenSource === "mssdk";
+      // 只接受真实来源：浏览器 Cookie（cookie）、mssdk 兑换（mssdk）或页面请求捕获（page）。
+      // 旧版本可能把随机兜底值写进 savedMsToken；没有可信 source 的一律视为不可信并清除。
+      const trusted = MS_TOKEN_TRUSTED_SOURCES.has(savedMsTokenSource);
       if (savedMsToken && trusted) {
         this.#msTokenCache = savedMsToken;
+        this.#msTokenCacheAt = Date.now();
       } else {
         if (savedMsToken) {
           await chrome.storage.local.remove(["savedMsToken", "savedMsTokenTime", "savedMsTokenSource"]);
@@ -257,6 +297,7 @@ class Credentials {
           // 严格端点不认随机值；这里不再生成假 token，直接省略 msToken。
           console.warn("[DY] msToken: 无可用真 token，省略 msToken（不回退随机值）");
           this.#msTokenCache = "";
+          this.#msTokenCacheAt = Date.now();
           return "";
         }
         await chrome.storage.local.set({
@@ -265,9 +306,33 @@ class Credentials {
           savedMsTokenSource: source,
         });
         this.#msTokenCache = msToken;
+        this.#msTokenCacheAt = Date.now();
       }
     }
     return this.#msTokenCache;
+  }
+
+  // 页面侧捕获到的 msToken（Tab 模式请求 query）：content.js 收到
+  // DY_CAPTURE_MSTOKEN_PUSH 后转发 PUSH_MSTOKEN。页面请求里的 token 正在被当前
+  // 会话使用，可直接作为可信来源 "page" 落库；它不依赖 bytedance.com Cookie
+  // 读取权限，是 Cookie/mssdk 两条来源之外的兜底。
+  async pushMsToken(token) {
+    const value = String(token || "").trim();
+    if (value.length < MS_TOKEN_MIN_LENGTH || value.length > 8192) return false;
+    try {
+      const now = Date.now();
+      await chrome.storage.local.set({
+        savedMsToken: value,
+        savedMsTokenTime: now,
+        savedMsTokenSource: "page",
+      });
+      this.#msTokenCache = value;
+      this.#msTokenCacheAt = now;
+      return true;
+    } catch (e) {
+      console.warn("[DY] push msToken failed:", e?.message);
+      return false;
+    }
   }
 
   async fetchWebIdFromApi() {
@@ -491,15 +556,30 @@ class Credentials {
   // —— 客户端凭据/特性/Cookie/缓存时间戳的读取与刷新（吸收原 route 内 8 个内联处理器）——
 
   async refreshMsToken(sendResponse) {
+    // 刷新失败时保留上次可信 token：页面捕获的 token 可能正是当前会话唯一可用的值，
+    // 不能因为一次 mssdk/Cookie 读取失败就把它清掉。
+    const previous = await chrome.storage.local.get(["savedMsToken", "savedMsTokenSource"]);
     await chrome.storage.local.remove(["savedMsToken", "savedMsTokenTime", "savedMsTokenSource"]);
     this.#msTokenCache = undefined; // 写穿失效，getMsToken 走真 token 重取
-    const msToken = await this.getMsToken();
+    this.#msTokenCacheAt = 0;
+    let msToken = await this.getMsToken();
+    if (!msToken && MS_TOKEN_TRUSTED_SOURCES.has(previous.savedMsTokenSource) && previous.savedMsToken) {
+      msToken = previous.savedMsToken;
+      await chrome.storage.local.set({
+        savedMsToken: msToken,
+        savedMsTokenTime: Date.now(),
+        savedMsTokenSource: previous.savedMsTokenSource,
+      });
+      this.#msTokenCache = msToken;
+      this.#msTokenCacheAt = Date.now();
+      console.warn("[DY] msToken 刷新失败，保留上次可信 token");
+    }
     const { savedMsTokenTime } = await chrome.storage.local.get("savedMsTokenTime");
     sendResponse?.({
       ok: !!msToken,
       msToken,
       time: savedMsTokenTime || null,
-      ...(msToken ? {} : { error: "NO_MSTOKEN", hint: "未获得真 msToken，请打开抖音页面刷新后重试" }),
+      ...(msToken ? {} : { error: "NO_MSTOKEN", hint: "未获得真 msToken；请打开抖音页面刷新，或检查扩展是否已接受 bytedance.com 主机权限" }),
     });
   }
 

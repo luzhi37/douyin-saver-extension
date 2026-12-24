@@ -1,18 +1,14 @@
 // ---------- 运行时参数默认值（options 设置面板与 background CONFIG 共用单一来源） ----------
 // 纯常量 / 纯函数模块：不依赖 chrome.* / DOM；两侧改动默认值只改这一处。
-import {
-  GRID_MOUNT_MAX,
-  GRID_FIRST_PAGE_SIZE,
-  GRID_PAGE_SIZE,
-  GRID_EXTEND_STEP,
-  REVIEW_SEEN_MAX_DEFAULT,
-} from "./limits.js";
+import { GRID_MOUNT_MAX, GRID_FIRST_PAGE_SIZE } from "./limits.js";
 
 // 批次休息：每个任务 kind 独立一套（互不影响）。SIZE = 累计 API 请求单元，
 // 达标后暂停 PAUSE_MIN~MAX 毫秒；扫描/入库按页计 1 次，取消按条计 1 次，
 // 校准按一位作者的 profile + post 两个请求计 2 次；限流重试不重复计。
 export const BATCH_KINDS = Object.freeze([
   "syncWorks",
+  "calibrateFavorites",
+  "calibrateCollections",
   "syncFollowings",
   "scanFavorites",
   "scanCollections",
@@ -25,7 +21,7 @@ export const BATCH_KINDS = Object.freeze([
 
 const BATCH_DEFAULTS = Object.freeze({ size: 40, pauseMin: 10000, pauseMax: 20000 });
 
-// 27 个批次键由 kind 表生成：<kind>BatchSize / <kind>BatchPauseMin / <kind>BatchPauseMax
+// 33 个批次键由 kind 表生成：<kind>BatchSize / <kind>BatchPauseMin / <kind>BatchPauseMax
 const batchDefaults = Object.fromEntries(
   BATCH_KINDS.flatMap((kind) => [
     [`${kind}BatchSize`, BATCH_DEFAULTS.size],
@@ -56,7 +52,12 @@ export const RUNTIME_DEFAULTS = Object.freeze({
   calibrateFollowingsDelayMax: 1000,
   calibrateCandidatesDelayMin: 500,
   calibrateCandidatesDelayMax: 1000,
-  // 批次休息默认值（9 个任务各一套）
+  // 点赞/收藏详情校准的独立延迟档（与列表扫描分离）：一次一条详情请求
+  calibrateFavoritesDelayMin: 500,
+  calibrateFavoritesDelayMax: 1000,
+  calibrateCollectionsDelayMin: 500,
+  calibrateCollectionsDelayMax: 1000,
+  // 批次休息默认值（11 个任务各一套）
   ...batchDefaults,
   syncKeepaliveInterval: 2000,
   syncRetryMax: 2,
@@ -66,95 +67,41 @@ export const RUNTIME_DEFAULTS = Object.freeze({
   // 批量下载媒体 CDN 并发（作品级与图集图片级共用同一队列）；设置面板可配 ≥1，
   // 1 = 串行回退；只由 options 侧消费，background 仅透传/忽略该键
   downloadConcurrency: 3,
-  // 网格加载 / 活动 DOM / 预铺上限（设置「高级」组三页可改）：只校验 ≥1 的正整数，
-  // 不设上下限。gridFirstPageSize 决定 background 首屏页大小（PAGE.GRID_FIRST）；
-  // gridPageSize 决定 background 续页大小（PAGE.GRID），也是搜索框计数的每次增量；
-  // gridExtendStep 决定 options 滚近底部单次扩容槽位上限；gridMountMax 是 options
-  // 活动 DOM 硬上限；两个预铺上限只由 options 渲染侧消费。
+  // 网格：设置页只保留用户能感知的首屏条数与活动卡片上限（正整数输入，不设上限）。
+  // gridFirstPageSize 决定 background 首屏页大小（PAGE.GRID_FIRST）；
+  // gridMountMax 是 options 活动 DOM 硬上限。续页、预铺、渲染预算等为固定内部值。
   gridFirstPageSize: GRID_FIRST_PAGE_SIZE,
-  gridPageSize: GRID_PAGE_SIZE,
-  gridExtendStep: GRID_EXTEND_STEP,
   gridMountMax: GRID_MOUNT_MAX,
-  gridPremountCap: 1500,
-  gridPremountCapFilter: Math.min(GRID_MOUNT_MAX, 600),
-  // 全量加载分帧调度（P0）：每页让出主线程、每 N 页 rIC 深休息；默认关闭，
-  // 关闭时 loadDomainData 行为与改造前完全一致。
-  eagerLoadScheduler: false,
-  eagerLoadDeepRestEvery: 10,
-  eagerLoadDeepRestTimeoutMs: 50,
-  eagerLoadPageBudgetMs: 8,
-  // authorCount 加载期免归并（P1）：加载期只追加、收尾一次排序；
-  // authorMergeTree 为收尾分块归并的可选升级（需先开启免归并）。
-  authorCountDeferMerge: false,
-  authorMergeTree: false,
-  // 网格滚动/渲染的其余可调项（设置「高级」组三页可改）：默认值与原写死值一致。
-  // 只校验下限，不设人为上限；gridExtendThreshold / gridWindowScreens 允许小数。
-  gridExtendJumpStep: 4000,
-  gridExtendThreshold: 1.5,
-  renderChunkSize: 50,
-  renderBuildBudgetMs: 8,
-  fillFrameBudgetMs: 8,
-  demoteFrameBudgetMs: 8,
-  gridImgPerFrame: 10,
-  probePrefetchInflight: 2,
-  probeMaxQueue: 400,
-  // 活动窗口上下对称余量（屏）：同一值同时用于视口上方和下方。
-  gridWindowScreens: 5,
-  observeChunkSize: 48,
-  renderShellSwapMin: 300,
-  // 侧边作品栏：探针配额、滚动触发、DOM 头部裁剪/重建、布局与默认展开列数。
-  sidebarImgPerFrame: 6,
+  // 侧边作品栏：只保留触底加载距离与默认展开列数；裁剪/重建/探针配额为固定内部值。
   sidebarScrollThreshold: 100,
-  sidebarFillThreshold: 50,
-  sidebarKeepItems: 300,
-  sidebarPruneBatch: 40,
-  sidebarRebuildPage: 20,
-  sidebarRebuildThreshold: 120,
-  sidebarRebuildGuardMs: 300,
   sidebarDefaultCols: 3,
-  sidebarCoverRetryDelay: 300,
-  // 媒体/详情页 UI 延迟与重试。
-  videoRetryDelays: Object.freeze([200, 400, 600]),
-  videoRetryMax: 3,
-  videoRetryFallbackDelay: 1000,
-  videoFallbackTimeout: 5000,
-  mediaFailWindow: 5000,
-  mediaFailMax: 10,
-  mediaBreakCooldown: 15000,
   downloadMaxRetry: 1,
   fetchRetryDelay: 1000,
-  // 后台运行参数：作者数视图内存 LRU 份数、导入单事务落库块大小、
-  // STORE_CHANGED 点更新阈值。
-  authorViewCacheMax: 3,
+  // 后台运行参数：导入单事务落库块大小（设置「数据管理」可改）。
   importChunkSize: 2000,
-  broadcastUpsertsMax: 8,
   // 校准每批处理量：一次校准任务最多处理的条目数；与 <kind>BatchSize（批间休息的请求数）
-  // 语义不同。作品走 SYNC_WORKS 切片 + 确认分流；作者域按最近校准时间升序取前 N 位轮转。
+  // 语义不同。作品型三域走 SYNC_WORKS 切片 + 确认分流；作者域（关注/候选）按最近校准时间升序
+  // 取前 N 位轮转，同样走确认分流（通过 →「校准通过」、账号级不可见 →「稍后删除」）。
   // 默认沿用用户手工搬运的 1350 条习惯。
   calibrateRunLimit: 1350,
+  calibrateFavoritesRunLimit: 1350,
+  calibrateCollectionsRunLimit: 1350,
   calibrateFollowingsRunLimit: 1350,
   calibrateCandidatesRunLimit: 1350,
-  // 随机回顾去重（方案 A）：去重常开（设置开关已移除）；reviewDedupSeenMax 为记忆窗口条数
-  //（作品三域共用 awemeId 空间、作者两域共用 uid 空间，只存主键）
-  reviewDedupSeenMax: REVIEW_SEEN_MAX_DEFAULT,
+  // 自动备份（docs/08 §9）。backupQuietSec = 数据停止变化后的安静期（秒），到点写备份文件；
+  // backupKeep = 每域按天保留的份数。默认值是初始值而非用户选择，设置页可改。
+  backupEnabled: true,
+  backupQuietSec: 60,
+  backupKeep: 7,
 });
 
 // 旧键迁移：批次参数最早只有「同步作品」一档（全局 syncBatchSize / PauseMin / PauseMax），
-// 现按任务拆分为 syncWorksBatch*；窗口余量由上下两键合并为单键。读取时若新键缺失、
-// 旧键存在，则在内存中补齐新键；保存（runtimeConfig.save）只写新键，旧键自然淘汰。
-// 纯函数，不改入参。
+// 现按任务拆分为 syncWorksBatch*。读取时若新键缺失、旧键存在，则在内存中补齐新键；
+// 保存（runtimeConfig.save）只写新键，旧键自然淘汰。纯函数，不改入参。
 const LEGACY_BATCH_KEYS = Object.freeze({
   syncBatchSize: "syncWorksBatchSize",
   syncBatchPauseMin: "syncWorksBatchPauseMin",
   syncBatchPauseMax: "syncWorksBatchPauseMax",
-});
-
-// 旧「窗口上/下余量」两键 → 新「窗口余量」单键。两侧都有值时取平均并保留到 0.1 屏：
-// 对称后总余量不变，避免单侧取大把活动 DOM 整体抬高；只有一侧有值时沿用该值。
-const LEGACY_WINDOW_KEYS = Object.freeze({
-  pre: "gridWindowPreScreens",
-  post: "gridWindowPostScreens",
-  next: "gridWindowScreens",
 });
 
 export function migrateLegacyRuntimeConfig(cfg) {
@@ -164,16 +111,6 @@ export function migrateLegacyRuntimeConfig(cfg) {
     if (cfg[newKey] === undefined && cfg[oldKey] !== undefined) {
       migrated = migrated || { ...cfg };
       migrated[newKey] = cfg[oldKey];
-    }
-  }
-  if (cfg[LEGACY_WINDOW_KEYS.next] === undefined) {
-    const values = [cfg[LEGACY_WINDOW_KEYS.pre], cfg[LEGACY_WINDOW_KEYS.post]]
-      .map((value) => Number(value))
-      .filter((value) => Number.isFinite(value) && value > 0);
-    if (values.length) {
-      migrated = migrated || { ...cfg };
-      const average = values.reduce((sum, value) => sum + value, 0) / values.length;
-      migrated[LEGACY_WINDOW_KEYS.next] = Math.round(average * 10) / 10;
     }
   }
   return migrated || cfg;

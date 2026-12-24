@@ -1,5 +1,3 @@
-import { config } from "../core.js";
-
 // ---------- ProbeQueue ----------
 // 媒体探针分帧队列（works-grid 封面 / author-grid 头像 / sidebar 封面三处共用）：
 // rAF 按预算逐帧出队、new Image() 离屏探针、alive 校验、成功/失败回调。
@@ -19,21 +17,17 @@ import { config } from "../core.js";
 // 主线程 20%）。查表是 O(1)，因此每帧可以**扫全队列**：只扫队首 N 项会让"队尾的可见目标"
 // 永远轮不到（拖滑块远跳实测：落点 15 张封面排在 446 个旧任务之后，17.6s 才一起出图）。
 // 队列超过 maxQueue 从队首丢弃（积压的必是派不出去的预取项，其卡片多半已滚出或被复用）。
-// maxQueue 由调用方传入 config.PROBE_MAX_QUEUE，并可在设置保存后经 setLimits 热更新。
+// maxQueue 由调用方传入 config.PROBE_MAX_QUEUE（固定内部值，2026-12-11 移出设置）。
+//
+// 停链与唤醒：队里没有可见目标且预取名额已满时 picked 为空，rAF 链会停下（不空转）。此时
+// 队列非空但休眠，**可见性变化不会自己唤醒它**——滚动把队内任务带进视口后，调用方必须在
+// IO 可见集变化时调用 wake()，否则这些可见任务要等在途预取探针落定（settle）才被派发，
+// 封面空等一个预取网络时延。enqueue() 与 settle() 仍各自唤醒，wake() 是第三条显式唤醒入口。
 const DEFAULT_MAX_QUEUE = 400;
 const DEFAULT_BUDGET = 10;
 const DEFAULT_PREFETCH_CAP = 2;
 
-// 性能「媒体探针」设置保存后的网格热更新入口：主网格/作者网格共用同一组 config 值；
-// 侧栏预算键不同（SIDEBAR_IMG_PER_FRAME），仍由 Sidebar 自己热更新。
-export function applyProbeLimits(queue) {
-  queue.setLimits({
-    budget: config.GRID_IMG_PER_FRAME,
-    prefetchCap: config.PROBE_PREFETCH_INFLIGHT,
-    maxQueue: config.PROBE_MAX_QUEUE,
-  });
-}
-
+// 探针配额固定为构造参数：调用方在创建队列时直接传 config 值，不再提供运行时热更新。
 export function createProbeQueue({
   budget = DEFAULT_BUDGET,
   dequeueCheck = null,
@@ -47,9 +41,9 @@ export function createProbeQueue({
   const queue = [];
   let rafId = 0;
   let inflightPrefetch = 0;
-  let currentBudget = Math.max(1, Math.floor(Number(budget) || DEFAULT_BUDGET));
-  let currentPrefetchCap = Math.max(1, Math.floor(Number(prefetchCap) || DEFAULT_PREFETCH_CAP));
-  let currentMaxQueue = Math.max(1, Math.floor(Number(maxQueue) || DEFAULT_MAX_QUEUE));
+  const budgetLimit = Math.max(1, Math.floor(Number(budget) || DEFAULT_BUDGET));
+  const prefetchLimit = Math.max(1, Math.floor(Number(prefetchCap) || DEFAULT_PREFETCH_CAP));
+  const maxQueueLimit = Math.max(1, Math.floor(Number(maxQueue) || DEFAULT_MAX_QUEUE));
 
   // 剔除失效项（卡片已卸载/代际已作废）：失效项再派发就是白白下载一张不会显示的图
   function prune() {
@@ -89,21 +83,21 @@ export function createProbeQueue({
       let n = 0;
       if (!isVisible) {
         // 无可见性判据（如作者头像）：整队即按序派发，不受预取限流
-        for (let i = 0; i < queue.length && n < currentBudget; i++) {
+        for (let i = 0; i < queue.length && n < budgetLimit; i++) {
           picked.push({ task: queue[i], visible: true });
           n++;
         }
       } else {
         for (const task of queue) {
-          if (n >= currentBudget) break;
+          if (n >= budgetLimit) break;
           if (!isVisible(task)) continue;
           picked.push({ task, visible: true });
           n++;
         }
         // 剩余预算给队首预取，受在途上限约束（本帧已选中的也算在途，故先占位再递减）
-        let prefetchLeft = currentPrefetchCap - inflightPrefetch;
+        let prefetchLeft = prefetchLimit - inflightPrefetch;
         const taken = new Set(picked.map((p) => p.task));
-        for (let i = 0; i < queue.length && n < currentBudget && prefetchLeft > 0; i++) {
+        for (let i = 0; i < queue.length && n < budgetLimit && prefetchLeft > 0; i++) {
           const task = queue[i];
           if (taken.has(task)) continue;
           picked.push({ task, visible: false });
@@ -129,31 +123,15 @@ export function createProbeQueue({
     enqueue(task) {
       queue.push(task);
       // 积压上限：滚动越快填充越密，预取项派不出去就会无限堆积——从队首丢最旧的
-      if (queue.length > currentMaxQueue) {
-        queue.splice(0, queue.length - currentMaxQueue);
+      if (queue.length > maxQueueLimit) {
+        queue.splice(0, queue.length - maxQueueLimit);
       }
       schedule();
     },
-    setLimits({ budget: nextBudget, prefetchCap: nextPrefetchCap, maxQueue: nextMaxQueue } = {}) {
-      if (nextBudget != null) {
-        currentBudget = Math.max(1, Math.floor(Number(nextBudget) || currentBudget));
-      }
-      if (nextPrefetchCap != null) {
-        currentPrefetchCap = Math.max(
-          1,
-          Math.floor(Number(nextPrefetchCap) || currentPrefetchCap),
-        );
-      }
-      if (nextMaxQueue != null) {
-        currentMaxQueue = Math.max(
-          1,
-          Math.floor(Number(nextMaxQueue) || currentMaxQueue),
-        );
-        if (queue.length > currentMaxQueue) {
-          queue.splice(0, queue.length - currentMaxQueue);
-        }
-      }
-      schedule();
+    // 可见性变化唤醒：队列休眠时由调用方（IO 可见集 onChange）主动叫醒。
+    // 空队列不排帧，队列有项且已有待执行 rAF 时 schedule() 直接返回，不产生空转
+    wake() {
+      if (queue.length) schedule();
     },
     clear() {
       if (rafId) {

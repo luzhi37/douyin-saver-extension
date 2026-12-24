@@ -197,19 +197,16 @@ class TaskRegistry {
     return true;
   }
 
-  // 取消：扩展到 queued/paused/running。唤醒挂起循环使其走原有收尾发 TASK_DONE；
-  // active 让出并 pump 下一个。Tab 模式在途请求的页面侧中断由路由层转发。
+  // 取消：扩展到 queued/paused/running。中断在途请求并唤醒挂起循环，使其走原有收尾
+  // flush → TASK_DONE → finish。active 的释放与下一个任务的启动统一由 finish 交接，
+  // 保证同一时刻只有一个循环在执行/收尾（不会旧循环还在 flush、新循环已开始写库）。
   cancel(taskId, reason = "CANCELLED") {
     const t = this.get(taskId);
     if (!t || this.#isTerminal(t)) return false;
     t.cancelled = true;
     t.cancelReason = reason;
-    // 在途请求立即中断（独立模式 fetch / Tab 模式页面请求）；排队中的闸门票据由 signal 自行摘除
+    // 在途请求立即中断（独立模式 fetch / Tab 模式按 requestId 页面侧中断）；排队中的闸门票据由 signal 自行摘除
     this.#abortRequest(taskId, "CANCELLED");
-    if (this.#activeId === taskId) {
-      this.#activeId = null;
-      this.#pump();
-    }
     this.#notify(taskId);
     this.#broadcast();
     return true;

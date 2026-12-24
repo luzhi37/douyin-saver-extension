@@ -10,6 +10,7 @@ import { SidebarAuthorHead } from './sidebar-author-head.js';
 import { dialog } from './dialog.js';
 import { authorImport } from '../sync/author-import.js';
 import { workReactionSync } from './work-reaction-sync.js';
+import { normalizeAuthorCalibrateStatus, isInaccessibleAuthorCalibrateStatus } from '../../shared/author-status.js';
 
 // ---------- Sidebar ----------
 class Sidebar {
@@ -23,13 +24,25 @@ class Sidebar {
   #authorHead = new SidebarAuthorHead({
     loadToken: () => this.#loadToken,
     syncDomainActions: (followed, isCandidate) => this.#syncAuthorDomainActions(followed, isCandidate),
+    membershipRevision: () => this.#membershipRevision,
     listState: () => ({ listEnded: this.#listEnded, headerLoaded: this.#headerLoaded }),
     activeGrid: () => this.#activeGrid(),
   });
 
   // 侧栏条目的屏内判定集（IntersectionObserver，root=侧栏滚动容器）：滚动的热路径上
-  // 不读 rect（逐条 rect 与封面提交交替会反复强制同步布局）
-  #onScreen = utils.createOnScreenSet(dom.sidebarBody);
+  // 不读 rect（逐条 rect 与封面提交交替会反复强制同步布局）；进入视口时唤醒休眠的封面队列
+  #onScreen = this.#createOnScreen();
+  // 换作者/清空列表时整体重建（disconnect 会释放全部已观察目标；旧 WeakSet 随闭包回收，
+  // 否则 IO 强引用滞留上一作者的已摘除封面节点）
+  #resetOnScreen() {
+    this.#onScreen.disconnect();
+    this.#onScreen = this.#createOnScreen();
+  }
+  #createOnScreen() {
+    return utils.createOnScreenSet(dom.sidebarBody, () => {
+      this.#probeQueue?.wake();
+    });
+  }
   // 封面分帧探针化（probe-queue 共用壳）：失败 URL 不落可见节点（与关注头像同一不变量），
   // 封面区未加载时保持透明、失败也不渲染占位；失败先按代际重试一次（优先 images[0] 次选、
   // 无次选则原 URL），仍失败仅留卡片底色；每次代际只计一次全局失败，避免重试放大熔断窗口
@@ -59,6 +72,14 @@ class Sidebar {
   #pendingSaves = new Set();
   // 作者头双域动作（加入/移除关注、候选）进行中：防双击重入（两域共用单锁）
   #pendingAuthorAction = false;
+  // 当前侧栏作者的已知成员资格（关注/候选）：侧栏是跨域常驻工作区，面板打开后作者域
+  // 记录可能被删（本入口「移除候选域」或主网格批量删除），删完后 state.domain 不再代表
+  // 成员资格、作者域本地主键集也可能未加载——chip/按钮只认这份缓存，档案回包与动作结果
+  // 负责校正（见 #resolveAuthorMembership）
+  #authorMembership = { uid: "", followed: false, candidate: false };
+  // 成员资格动作代际：加入/移除/主网格删除推进后，早于动作发起的 GET_AUTHOR_BY_UID 回包
+  // 不得再回写成员资格（否则移除后按钮会回弹成「移除候选域」）
+  #membershipRevision = 0;
   // 作者头「导入作品域」发起短锁：只保护「解析 secUid → 登记入坞」窗口，任务入坞即释放；
   // 已在途的入库任务不再阻塞入口，同类型任务按任务坞队列排队（与工具弹窗入口语义一致）
   #importStarting = false;
@@ -72,6 +93,9 @@ class Sidebar {
   // headDropped 为已从 DOM 头部摘除的条数；上滚到阈值时按页重建
   #loadedWorks = [];
   #headDropped = 0;
+  // 当前选中作品 id（字符串，空串 = 无）：蓝框选中态由它驱动，头部裁剪重建后按它恢复；
+  // 换作者/重置列表清空，关闭详情保留作浏览位置标记
+  #activeWorkId = "";
   // 当前侧栏列数（SidebarWidth → #applyCardMetrics 注入）。头部裁剪/重建必须按整行
   // 批量增减：删除/插入非整行数量的条目会让后续条目整体平移列位，整张网格重排、
   // 可见卡片横向「打转」（20 条重建在 3 列下就会错 2 列）
@@ -93,7 +117,7 @@ class Sidebar {
   // 分页是否已自然到终点（失败/异常置 null 不算）：到终点时实际加载条数即作品总数下界，
   // 供 #syncAuthorHeadMeta 对账 profile/other 滞后快照
   #listEnded = false;
-  // 侧栏跨各域共用（关注/候选由作者卡打开，作品/点赞/收藏/回顾点击作者名打开）：
+  // 侧栏跨各域共用（关注/候选由作者卡打开，作品/点赞/收藏点击作者名打开）：
   // 展开/拖宽/锚点一律作用于当前域的活动网格
   #activeGrid() {
     return gridRegistry.forDomain();
@@ -172,16 +196,7 @@ class Sidebar {
     this.#scheduleFillCheck();
   }
 
-  // 性能「媒体探针 → 侧栏每帧封面探针」变更后热更新队列配额
-  refreshProbeLimits() {
-    this.#probeQueue.setLimits({
-      budget: config.SIDEBAR_IMG_PER_FRAME,
-      prefetchCap: config.PROBE_PREFETCH_INFLIGHT,
-      maxQueue: config.PROBE_MAX_QUEUE,
-    });
-  }
-
-  // 性能「网格 → 滚动缓冲」变更后重建观察圈：主网格与侧栏各自持有 IO，rootMargin 只在
+  // 「性能 → 滚动缓冲」变更后重建观察圈：主网格与侧栏各自持有 IO，rootMargin 只在
   // 构造时生效。主网格交 VirtualGrid.refreshScrollBands（内部按 margin 变化判定，
   // 未变即早退）；侧栏已完整条目交卸载圈、其余交填充圈（live 标记由
   // #promoteItem/#demoteItem 维护），避免把已出圈但仍有封面的条目全部打回空白重探。
@@ -220,12 +235,15 @@ class Sidebar {
     // 主网格落笔 + 侧栏列数注入，保证侧栏首屏卡宽按外观设置落位
     if (stop) this.#syncGridWidth();
     this.#width.initResize();
-    // 主网格每次重落布局后兜底重解侧栏档位：容器基准宽可能来自详情开合/导航轨塌缩等
+    // 主网格每次重落布局后兜底重解侧栏档位：容器基准宽可能来自详情开合/顶栏折行等
     // 非 window resize 路径；侧栏卡宽与主网格解耦，不再回读/同步主网格卡宽
     store.on("grid-layout-changed", () => {
       if (dom.sidebar.classList.contains("sidebar-zero")) return;
       this.#width.clampOpenWidth();
     });
+    // 作者域记录删除（侧栏「移除候选域」或主网格批量删除）后回正作者头：侧栏是跨域
+    // 常驻工作区，当前作者被删不能等下次打开才更新 chip / 双域按钮
+    store.on("author-records-removed", (event) => this.#onAuthorRecordsRemoved(event));
     if (typeof ResizeObserver === "function") {
       this.#fillObserver = new ResizeObserver(() => this.#scheduleFillCheck());
       this.#fillObserver.observe(dom.sidebarBody);
@@ -344,6 +362,23 @@ class Sidebar {
     }
   }
 
+  // 侧边作品栏选中态（蓝框）：awemeId 为空清空；只翻已挂载条目 class/aria，不读写几何。
+  // 与主网格源卡 .sidebar-active 蓝框互斥：点亮侧栏选中卡时先清主网格蓝框，全页至多一处点亮；
+  // 反向由 openSidebar → #resetSidebarGrid 清空 #activeWorkId 保证。
+  setActiveWork(awemeId) {
+    this.#activeWorkId = awemeId == null ? "" : String(awemeId);
+    if (this.#activeWorkId) this.clearSidebarActive();
+    for (const item of dom.sidebarWorksGrid.children) this.#applyActiveToItem(item);
+  }
+
+  #applyActiveToItem(item) {
+    if (!item?.dataset) return;
+    const on = Boolean(this.#activeWorkId) && item.dataset.awemeId === this.#activeWorkId;
+    item.classList.toggle("active", on);
+    if (on) item.setAttribute("aria-current", "true");
+    else item.removeAttribute("aria-current");
+  }
+
   // 打开作品栏：author = { uid, nickname, profileUrl }（作者域传 Following 记录，作品型三域
   // 传 Work 归一化的作者摘要）；sourceCard 为点击源卡（作品卡传入；作者域可省略，按 uid 查卡）
   openSidebar(author, sourceCard = null) {
@@ -389,39 +424,63 @@ class Sidebar {
       // 统计/校准必须等首屏落定（成功或失败）后再发：两者与首屏共用 background 单车道，
       // 同 tick 齐发会让首页多等一个 profile/other 往返（独立模式最明显；Tab 模式首屏
       // 不过闸门，故只受轻微影响）。晚到只更新头部，不影响列表。
-      // 作者域已由侧栏校准回写精准作品数（校准只对作者域记录有效）；其余域（作品型/回顾）
+      // 作者域已由侧栏校准回写精准作品数（校准只对作者域记录有效）；其余域（作品型三域）
       // 取 profile 作品数补头。回调内部已做 #loadToken 代际校验，这里再挡一次作者切换
       //（首屏在途期间用户点开了另一位作者，旧作者的回包不得补头）
       if (state.currentAuthorSecUid !== secUid) return;
       if (config.AUTHOR_RECORD_DOMAINS.includes(domain)) {
         this.#calibrateFollowing(author, firstPage.latestCreateTime);
       } else {
-        this.#authorHead.hydrateStats(secUid);
+        // 首屏 max(create_time) 一并交给作者头：作品数/最近更新一起回写关注/候选两域
+        this.#authorHead.hydrateStats(secUid, firstPage.latestCreateTime);
       }
     });
   }
 
-  // 作者头成员资格推断（关注/候选两域各自独立）。followed/isCandidate 由 GET_AUTHOR_BY_UID
-  // 主键直取结果传入（权威）；未传入时按本地主键集推断（作者域当前记录本身即成员资格，
-  // 回顾作者批次回源自关注/候选两域，作者必在其中一个域）
+  // 作者头成员资格推断（关注/候选两域各自独立）：唯一事实源是 #authorMembership 缓存。
+  // 换作者时初始化一次——作者域当前记录本身即成员资格，其余域只认本地主键集；之后仅由 GET_AUTHOR_BY_UID 回包与
+  // 加入/移除动作校正。不能每次按 state.domain 现算：侧栏是跨域常驻工作区，作者域记录
+  // 被删后当前域不再代表成员资格，按钮会一直卡在「移除候选域」
   #resolveAuthorMembership(followed = null, isCandidate = null) {
     const info = this.#authorHead.author;
     const uid = info?.uid != null ? String(info.uid) : "";
+    if (this.#authorMembership.uid !== uid) {
+      const authorDomain = config.AUTHOR_RECORD_DOMAINS.includes(state.domain);
+      this.#authorMembership = {
+        uid,
+        followed: (authorDomain && state.domain === "followings") || state.followedUids.has(uid),
+        candidate: (authorDomain && state.domain === "candidates") || state.candidateUids.has(uid),
+      };
+    }
     if (followed !== null || isCandidate !== null) {
-      // 主键集并集兜底：刚由本入口移除/收录的作者，档案回包可能仍早于落库（在途回包不得回退按钮态）
-      return {
-        followed: Boolean(followed) || state.followedUids.has(uid),
-        candidate: Boolean(isCandidate) || state.candidateUids.has(uid),
+      // 只覆盖传入的域，另一域保留面板已知值（作者域主键集可能未加载，不能整包重算）。
+      // 不做主键集并集：集合可能是外部清理前的旧快照，并集会让已删除的域一直显示为成员；
+      // 在途旧回包由 #membershipRevision 拦截（见 SidebarAuthorHead.hydrate）
+      this.#authorMembership = {
+        uid,
+        followed: followed !== null ? Boolean(followed) : this.#authorMembership.followed,
+        candidate: isCandidate !== null ? Boolean(isCandidate) : this.#authorMembership.candidate,
       };
     }
-    if (config.AUTHOR_RECORD_DOMAINS.includes(state.domain)) {
-      return {
-        followed: state.domain === "followings" || state.followedUids.has(uid),
-        candidate: state.domain === "candidates" || state.candidateUids.has(uid),
-      };
-    }
-    // 回顾作者批次与其余作品型域：成员资格只认主键集
-    return { followed: state.followedUids.has(uid), candidate: state.candidateUids.has(uid) };
+    return { followed: this.#authorMembership.followed, candidate: this.#authorMembership.candidate };
+  }
+
+  // 作者域记录被删除（本入口「移除候选域」或主网格批量删除）后的头部收口：
+  // 只摘被删那一域的成员资格，另一域保留面板已知值——删完后 state.domain 不再代表
+  // 成员资格，作者域本地主键集也可能未加载，不能按域/集合重算
+  #onAuthorRecordsRemoved({ domain, uids } = {}) {
+    if (domain !== "followings" && domain !== "candidates") return;
+    const removed = new Set((uids || []).map(String));
+    const info = this.#authorHead.author;
+    if (!info?.uid || !removed.has(String(info.uid))) return;
+    const member = this.#resolveAuthorMembership();
+    this.#membershipRevision++;
+    this.#authorMembership = {
+      uid: String(info.uid),
+      followed: domain === "followings" ? false : member.followed,
+      candidate: domain === "candidates" ? false : member.candidate,
+    };
+    this.#syncAuthorDomainActions();
   }
 
   // 作者头候选域动作按钮 + 成员资格 chip：候选域按钮按成员资格适配——非成员显示「加入」
@@ -493,14 +552,17 @@ class Sidebar {
         gridRegistry.activeWorkRecordGrid().syncAuthorFlags();
       }
       // 等待期间已切换作者：不改当前头（入口态由新作者的同步流程决定）
-      if (state.currentAuthorSecUid === secUid) this.#syncAuthorDomainActions();
+      if (state.currentAuthorSecUid === secUid) {
+        this.#membershipRevision++;
+        this.#syncAuthorDomainActions(null, true);
+      }
     } finally {
       this.#pendingAuthorAction = false;
       btn.disabled = false;
     }
   }
 
-  // header「从候选域移除」：候选域无账号同步源，删本地记录即终态（DELETE_CANDIDATES），
+  // header「从候选域移除」：候选域无账号扫描源，删本地记录即终态（DELETE_CANDIDATES），
   // 不可撤销故先确认；成功后本地主键集/网格/作者 chip 一并收口（作者域删除不广播）
   #removeAuthorFromCandidates() {
     const info = this.#authorHead.author;
@@ -520,7 +582,7 @@ class Sidebar {
   async #deleteCandidateRecord(uid) {
     const res = await services.deleteAuthorRecords("candidates", [uid]);
     if (!res || res.ok !== true) throw new Error(res?.error || "移除失败");
-    state.candidateUids.delete(uid);
+    store.dropAuthorUids("candidates", [uid]);
     store.removeAuthorRecordsSilent("candidates", new Set([uid]));
     if (state.domain === "candidates") {
       this.#activeGrid().removeItems(new Set([uid]));
@@ -530,7 +592,8 @@ class Sidebar {
     if (config.WORK_RECORD_DOMAINS.includes(state.domain)) {
       gridRegistry.activeWorkRecordGrid().syncAuthorFlags();
     }
-    this.#syncAuthorDomainActions();
+    // 头部立即收口：只摘候选域成员资格，关注域保留面板已知值（不能按当前域重算）
+    this.#onAuthorRecordsRemoved({ domain: "candidates", uids: [uid] });
   }
 
   // header「导入作品域」：复用工具弹窗同一条任务坞长任务。短锁只覆盖「登记入坞」窗口
@@ -555,8 +618,9 @@ class Sidebar {
     }
   }
 
-  // 打开侧边栏即顺带校准该用户的权威作品数与档案字段（profile/other + 作品第一页取最近更新日期）：成功后同步
-  // 更新 state 与可见卡片；失败静默忽略，不影响作品加载。
+  // 打开侧边栏即顺带校准该用户的权威作品数与档案字段（profile/other + 作品第一页取最近更新日期）：
+  // 成功或失败（私密/注销/作品不可见/请求失败）都会回包 calibrateStatus 等字段并同步到 state、
+  // 可见卡片与作者头，让「无法获取状态」立即可见；回包缺状态字段的旧形态仍忽略。
   // latestCreateTime：侧栏首屏已经取过同一 aweme/post 第一页，把 max(create_time) 直接带给校准，
   // 让后台跳过第二次分页请求（同端点同参数的重复取数，2026-11-29）；单位为毫秒（lastUpdateAt 口径）
   async #calibrateFollowing(following, latestCreateTime = 0) {
@@ -571,26 +635,47 @@ class Sidebar {
       secUid,
       latestCreateTime: Number.isFinite(latestCreateTime) && latestCreateTime > 0 ? latestCreateTime : 0,
     });
-    if (!res?.ok) return;
-    // 整对象替换（而非原地改写）：lcFields 归一化侧表以记录对象为键（WeakMap），原地改 nickname
-    // 会让旧小写昵称缓存变成脏读（关键词搜索仍按旧名命中）；换新对象即随旧对象一并失效。
+    const status = normalizeAuthorCalibrateStatus(res?.calibrateStatus);
+    if (!res || (!res.ok && !status)) return;
+    const statusFields = status
+      ? {
+          calibrateStatus: status,
+          calibrateDetail: res.calibrateDetail || "",
+          calibratedAt: Number(res.calibratedAt) || 0,
+        }
+      : {};
+    // 账号级不可见（私密/注销/作品不可见）：作品数与更新时间与后台落库口径一致清零，
+    // 让卡片/排序/侧栏头立刻按特殊状态展示（error 临时失败仍保留旧值）
+    const inaccessible = isInaccessibleAuthorCalibrateStatus(status);
+    // 整对象替换（而非原地改写）：与 StoreSync 同一口径——记录变更一律换新对象，网格按
+    // 「同键且同对象」判断已填充卡能否原样搬运，换新对象即让旧内容自然失效。
     // 同时 dataVersion++ 计入数据版本——绕过 store 封装的写入必须自增（视图缓存失效判据）
     const list = state[domain];
     const idx = list.findIndex((f) => String(f.uid) === String(following.uid));
     let entry = null;
     if (idx >= 0) {
       const old = list[idx];
-      const { nickname, avatarLarger } = res;
-      entry = {
-        ...old,
-        // 计数 0 值保护（红线 12）：部分账号 profile/other 的 aweme_count 恒为 0/偶发 0，
-        // 不得清掉已校准值与侧栏对账回写值（store 侧 calibrateOne 同口径）
-        awemeCount: res.awemeCount > 0 ? res.awemeCount : old.awemeCount || 0,
-        // 档案字段（昵称/头像）同 profile 权威值：仅在取到非空值时覆盖，空值保留旧值（见 docs/05-independent-mode.md）
-        nickname: nickname || old.nickname,
-        avatarLarger: avatarLarger || old.avatarLarger,
-        lastUpdateAt: res.lastUpdateAt,
-      };
+      if (res.ok) {
+        const { nickname, avatarLarger } = res;
+        entry = {
+          ...old,
+          // 计数 0 值保护（红线 12）：部分账号 profile/other 的 aweme_count 恒为 0/偶发 0，
+          // 不得清掉已校准值与侧栏对账回写值（store 侧 calibrateOne 同口径）；账号级不可见除外
+          awemeCount: inaccessible ? 0 : res.awemeCount > 0 ? res.awemeCount : old.awemeCount || 0,
+          // 档案字段（昵称/头像）同 profile 权威值：仅在取到非空值时覆盖，空值保留旧值（见 docs/05-independent-mode.md）
+          nickname: nickname || old.nickname,
+          avatarLarger: avatarLarger || old.avatarLarger,
+          lastUpdateAt: inaccessible ? 0 : res.lastUpdateAt > 0 ? res.lastUpdateAt : old.lastUpdateAt || 0,
+          ...statusFields,
+        };
+      } else {
+        // 失败：账号级不可见清零作品数/日期，其它失败保留旧值；只落校准状态供卡片与作者头标出异常
+        entry = {
+          ...old,
+          ...statusFields,
+          ...(inaccessible ? { awemeCount: 0, lastUpdateAt: 0 } : {}),
+        };
+      }
       list[idx] = entry;
       state.dataVersion++;
     }
@@ -621,7 +706,9 @@ class Sidebar {
   #resetSidebarGrid() {
     this.stopAllMedia();
     this.#probeQueue.clear();
+    this.#resetOnScreen();
     this.#loadedWorks.length = 0;
+    this.#activeWorkId = "";
     this.#headDropped = 0;
     this.#lastRebuildAt = 0;
     this.#pruneHoldPx = 0;
@@ -671,9 +758,7 @@ class Sidebar {
       if (scrollTop < this.#pruneHoldPx) return;
       this.#pruneHoldPx = 0;
     }
-    // 卡片等高，行高 = 卡高 + 行距；用于整行口径的摘除上限与视口上方留存
-    const rowH =
-      (grid.firstElementChild?.offsetHeight || 1) + (Number(config.SIDEBAR_CARD_GAP) || 0);
+    // 卡片等高：所有摘除/补页按整行口径取整，避免非整行搬运导致列位平移。
     // 摘除量必须在移除前按「视口内第一条之前的条目数」一次算好。移除会让后续条目
     // 立刻回填到网格头部（offsetTop 归零），循环里继续拿 offsetTop 与旧 scrollTop
     // 比较会把可见条目也判成「已滚出视口」——一次摘满一批，锚点被连带摘掉后
@@ -696,14 +781,11 @@ class Sidebar {
     // 批量同时按「整行」取整：非整行摘除会让后续条目整体平移列位、整张网格重排
     //（可见卡片横向闪跳），与重建页的整行口径一致
     const cols = Math.max(1, this.#cardCols || 1);
-    const batch = Math.max(1, Number(config.SIDEBAR_PRUNE_BATCH) || 40);
+    const batch = Math.max(1, (Number(config.SIDEBAR_REBUILD_PAGE) || 20) * 2);
     const batchRows = Math.max(1, Math.floor(batch / cols));
-    // 视口上方至少留 reserveRows 整行：否则补偿会把 scrollTop 压回重建阈值以内，
-    // 下一帧又触发上滚重建（摘一页→补同一页），形成抖动。默认行高下留 1 行即可
-    const reserveRows = Math.max(
-      1,
-      Math.ceil((Number(config.SIDEBAR_REBUILD_THRESHOLD) || 120) / Math.max(1, rowH)),
-    );
+    // 视口上方至少留 1 整行：否则补偿会把 scrollTop 压回重建阈值以内，下一帧又触发
+    // 上滚重建（摘一页→补同一页），形成抖动
+    const reserveRows = 1;
     const aboveRows = Math.floor(aboveCount / cols);
     const maxRemovable = Math.max(0, aboveRows - reserveRows) * cols;
     let limit = Math.min(batchRows * cols, aboveRows * cols, maxRemovable);
@@ -721,6 +803,8 @@ class Sidebar {
       const first = grid.firstElementChild;
       if (!first) break;
       if (first === this.#previewItem) break; // 悬停预览中不摘
+      const meta = this.#workMeta.get(first);
+      if (meta?.cover) this.#onScreen.unobserve(meta.cover);
       this.#sideFillObs?.unobserve(first);
       this.#sideUnloadObs?.unobserve(first);
       first.remove();
@@ -843,8 +927,10 @@ class Sidebar {
 
       if (reset) {
         this.stopAllMedia();
+        this.#resetOnScreen();
         dom.sidebarWorksGrid.innerHTML = "";
         this.#loadedWorks.length = 0;
+        this.#activeWorkId = "";
         this.#headDropped = 0;
         this.#lastRebuildAt = 0;
         this.#pruneHoldPx = 0;
@@ -862,8 +948,8 @@ class Sidebar {
           const ct = Number(w.createTime);
           if (ct > latestCreateTime) latestCreateTime = ct;
         }
-        // 三域存在性判据（逐作品）：一次批量主键直取当前页 id（works/favorites/collections
-        // 三域并行，GET_WORKS_BY_IDS 支持三域）→ 命中即在该域；任一域查询失败降级为空集
+        // 三域存在性判据（逐作品）：GET_WORK_PRESENCE 单条消息批量主键直取当前页 id
+        //（后台单只读事务跨 works/favorites/collections 三表）→ 命中即在该域；失败降级为空集
         //（按不存在保守展示，用户点存入时服务端合并去重兜底）
         const ids = res.works.map((w) => String(w.awemeId));
         const presence = await this.#fetchPresence(ids);
@@ -1205,6 +1291,7 @@ class Sidebar {
     const type = isNote ? "note" : "video";
     // 类型标记（video/note）：仅图集条目启用封面悬浮放大（CSS 按 data-type 选取）
     item.dataset.type = type;
+    item.dataset.awemeId = String(work.awemeId);
     link.href = `${config.URL_BASE}/${type}/${work.awemeId}`;
 
     const badge = link.querySelector(".work-type-badge");
@@ -1267,6 +1354,7 @@ class Sidebar {
     this.#syncSaveState(item);
     this.#syncPresenceState(item, "favorites");
     this.#syncPresenceState(item, "collections");
+    this.#applyActiveToItem(item);
     return item;
   }
 
@@ -1305,22 +1393,12 @@ class Sidebar {
     btn.setAttribute("aria-pressed", String(inWorks));
   }
 
-  // 三个作品型域的存在性批量判定（按 awemeId 主键直取）：GET_WORKS_BY_IDS 支持
-  // works/favorites/collections 三域，三域并行；任一域失败该域降级为空集（保守按不存在展示）
+  // 三个作品型域的存在性批量判定（按 awemeId 主键直取）：GET_WORK_PRESENCE 单条消息，
+  // 后台单只读事务跨 works/favorites/collections 三表 getKey 并行；失败按空集降级
+  //（保守按不存在展示）
   async #fetchPresence(ids) {
     if (!ids.length) return { works: new Set(), favorites: new Set(), collections: new Set() };
-    const query = async (domain) => {
-      // ids 为主；items 兼容旧版 background（只含 awemeId 的轻量包装），两者取到同一组 id
-      const res = await services.bgMsg({ type: "GET_WORKS_BY_IDS", domain, ids }).catch(() => null);
-      const list = Array.isArray(res?.ids) ? res.ids : Array.isArray(res?.items) ? res.items.map((w) => w?.awemeId) : [];
-      return new Set(list.filter((v) => v != null).map(String));
-    };
-    const [works, favorites, collections] = await Promise.all([
-      query("works"),
-      query("favorites"),
-      query("collections"),
-    ]);
-    return { works, favorites, collections };
+    return services.fetchWorkPresence(ids);
   }
 
   // 已挂载条目的存在性重判：批量主键直取后只改按钮态，不重建卡片（导入完成后新入库条目
@@ -1342,22 +1420,28 @@ class Sidebar {
       this.#syncPresenceState(item, "favorites");
       this.#syncPresenceState(item, "collections");
     }
+    // 入库任务完成后作品域分组分布随之变化：头部第二段同步重取（失败隐藏，不谎报 0）
+    await this.#authorHead.refreshWorksGroups();
   }
 
   // 详情层动作结果回流（workReactionSync）：按 awemeId 命中已挂载卡，只翻转按钮态。
   // 侧栏列表是作者页 API 即时产物、不在 state 域数据里，不参与主网格收口
   #applyExternalReaction(awemeId, domain, active) {
+    let worksChanged = false;
     for (const item of Array.from(dom.sidebarWorksGrid.children)) {
       const meta = this.#workMeta.get(item);
       if (!meta || !meta.work || String(meta.work.awemeId) !== awemeId) continue;
       if (domain === "works") {
         meta.inWorks = active;
         this.#syncSaveState(item);
+        worksChanged = true;
         continue;
       }
       meta.presence[domain] = active;
       this.#syncPresenceState(item, domain);
     }
+    // 详情层/其它入口改了当前作者的入库状态：头部第二段同步重取分布
+    if (worksChanged) void this.#authorHead.refreshWorksGroups();
   }
 
   // 普通点击进详情模式：侧栏作品是作者页 API 即时产物，未必在主网格视图中，走详情

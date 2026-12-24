@@ -5,7 +5,7 @@
 ## 阅读顺序
 
 1. [01-architecture.md](./01-architecture.md) — 分层、双模式、目录职责、启动生命周期、配置体系。
-2. [02-storage.md](./02-storage.md) — IndexedDB 结构、六域记录、合并语义、时间戳与计数。
+2. [02-storage.md](./02-storage.md) — IndexedDB 结构、五域记录、合并语义、时间戳与计数。
 3. [03-messaging.md](./03-messaging.md) — 全部消息、分页协议、广播与错误码。
 4. [04-tasks.md](./04-tasks.md) — 任务队列、暂停/取消、请求车道、批次休息与限流。
 5. [05-independent-mode.md](./05-independent-mode.md) — 独立模式凭据、签名、DNR 与各端点。
@@ -23,16 +23,15 @@
 - [learning/00-primer.md](./learning/00-primer.md) — 面向嵌入式背景的 Web 扩展入门：上下文、DOM、IndexedDB、fetch/XHR、DNR。
 - [learning/01-save-work.md](./learning/01-save-work.md) — 一条作品从播放器按钮到 IndexedDB，再到管理页网格的完整链路。
 - [learning/02-scan-favorites.md](./learning/02-scan-favorites.md) — 扫描点赞的任务队列、暂停/取消、分块确认写与丢失结论。
-- [learning/03-virtual-grid.md](./learning/03-virtual-grid.md) — 虚拟网格的窗口、占位、两段式渲染、换壳与探针队列。
+- [learning/03-virtual-grid.md](./learning/03-virtual-grid.md) — 虚拟网格的窗口、占位、两段式渲染、增量换窗与探针队列。
 - [learning/04-signing.md](./learning/04-signing.md) — 独立模式的 Cookie、指纹、ABogus、webSign 与 DNR。
 - [learning/05-group-switch.md](./learning/05-group-switch.md) — 切换分组的清场、page 0、索引续页与活动 DOM 上限。
 - [learning/06-storage-indexes.md](./learning/06-storage-indexes.md) — IndexedDB 表/索引、keyset 分页、时间戳、合并、计数与作者视图。
 - [learning/07-tab-mode.md](./learning/07-tab-mode.md) — 主世界/隔离世界、fetch/XHR hook、签名捕获、请求桥与按钮注入。
 - [learning/08-task-system.md](./learning/08-task-system.md) — 任务队列、Port 寿命、暂停/取消安全点、RequestGate、批次休息与限流。
 - [learning/09-import-export.md](./learning/09-import-export.md) — 导出会话、8Mi 分块、16Mi 导入阈值、schema v2、分组对账与合并。
-- [learning/10-review.md](./learning/10-review.md) — 回顾域引用、hydration、部分 Fisher-Yates、reviewSeen 窗口与批次替换。
 - [learning/11-performance-playbook.md](./learning/11-performance-playbook.md) — 全项目优化按“少做/晚做/分批/复用/可中断”归类，含代价与测量。
-- [learning/12-ui-shell.md](./learning/12-ui-shell.md) — 管理页组合根、store、视图模型、七网格、侧栏/详情导航、批量与图片槽位。
+- [learning/12-ui-shell.md](./learning/12-ui-shell.md) — 管理页组合根、store、视图模型、五网格、侧栏/详情导航、批量与图片槽位。
 - [learning/13-glossary.md](./learning/13-glossary.md) — 扩展、DOM、IndexedDB、网络、任务与项目专有术语速查。
 
 ## 维护约定

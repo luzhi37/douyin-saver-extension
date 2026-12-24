@@ -1,10 +1,11 @@
 # AGENTS.md — 抖音数据管理
 
-Chrome MV3 扩展，统一管理抖音的**作品 / 点赞 / 收藏 / 关注 / 候选 / 回顾**六域数据。
+Chrome MV3 扩展，统一管理抖音的**作品 / 点赞 / 收藏 / 关注 / 候选**五域数据。
 
 - **没有构建步骤**：仓库根目录就是可加载的扩展目录，`chrome://extensions` → 开发者模式 → 加载已解压。
-- 原生 ES Module，无运行时依赖，最低 Chrome 108。
+- 原生 ES Module，无运行时依赖，最低 Chrome 109（自动备份落盘依赖 `offscreen` API）。
 - 数据在 IndexedDB；`chrome.storage.local` 存配置与凭据；管理页外观偏好存 `localStorage`。
+- 自动备份把五个可导出域 gzip 压缩成 JSON 写到浏览器「下载」目录（`备份-<domain>-<日期>.json.gz`，解压后与手动导出同格式）；契约见 [docs/08](./docs/08-import-export.md) §9。
 
 ## 先读哪份文档
 
@@ -17,7 +18,7 @@ Chrome MV3 扩展，统一管理抖音的**作品 / 点赞 / 收藏 / 关注 / �
 | 改独立模式请求/签名/凭据/DNR | [docs/05-independent-mode.md](./docs/05-independent-mode.md) |
 | 改页面注入/Tab 请求/按钮 | [docs/06-tab-mode.md](./docs/06-tab-mode.md) |
 | 改管理页布局/网格/侧栏/详情 | [docs/07-options-ui.md](./docs/07-options-ui.md) |
-| 改备份格式/导入导出 | [docs/08-import-export.md](./docs/08-import-export.md) |
+| 改备份格式/导入导出/自动备份 | [docs/08-import-export.md](./docs/08-import-export.md) |
 | 避开已知陷阱 | [docs/09-invariants.md](./docs/09-invariants.md) |
 | 按调用链学习实现（非契约） | [docs/learning/README.md](./docs/learning/README.md) |
 
@@ -31,8 +32,9 @@ background/              Service Worker
   main.js                App 组合根 + route() 唯一消息入口
   core.js                CONFIG / DOMAIN_CONFIG / utils / formatters / runtimeConfig
   identity/              独立模式请求、凭据、加密、点赞材料、Tab 桥、浏览器指纹
-  data/                  IndexedDB、六域、分组、作者视图、回顾、导入导出
-  tasks/                 TaskRegistry、RequestGate、扫描/校准/取消/同步/入库循环
+  data/                  IndexedDB、五域、分组、作者视图、导入导出、自动备份
+  offscreen/             离屏文档：只为自动备份落盘而存在（SW 不能自己写备份文件）
+  tasks/                 TaskRegistry、RequestGate、扫描/校准/取消/入库循环
 content/
   content.js             隔离世界：请求桥、捕获缓存、状态缓存、保存/候选、Toast
   inject.js              主世界：fetch/XHR hook、签名捕获、页面 API、按钮注入
@@ -42,7 +44,7 @@ options/
   data/                  视图模型、StoreSync、批量、导入导出、分组、下载
   grids/                 虚拟网格、作品网格、作者网格、探针队列、布局
   components/            壳层、侧栏、详情、搜索、任务坞、弹窗、设置
-shared/                  domains / limits / runtime-defaults / author-sort / author-view-core / douyin-urls
+shared/                  domains / limits / runtime-defaults / author-sort / author-view-core / douyin-urls / output-dir
 docs/                    技术分册
 ```
 
@@ -59,10 +61,10 @@ inject.js（主世界）  ← window CustomEvent →  content.js（隔离世界�
 - `inject.js` 不能用 `chrome.*`；只通过 `document` 事件与 `content.js` 通信。
 - `content.js` 不做业务判断、不碰 IndexedDB；只转发、缓存、提示。
 - `background/` 是唯一能写库、读写 `chrome.storage.local` 的地方；独立模式网络请求也在这里，Tab 模式的页面请求由 `inject.js` 代发。
-- `options/` 只通过消息读写数据；例外只有主题与外观 `localStorage`。
-- `shared/` 是纯常量/纯函数，不得 import background 或 options。
+- `options/` 只通过消息读写业务数据；例外只有主题与外观 `localStorage`、输出目录句柄（IndexedDB 小库，`shared/output-dir.js`，离屏文档同读）。
+- `shared/` 不得 import background 或 options；除 `output-dir.js` 的浏览器 API 薄封装外只放纯常量/纯函数。
 
-## 六域
+## 五域
 
 `shared/domains.js` 是唯一事实源（存储表 / 默认分组 / idField / idKey / itemKey）。
 
@@ -73,11 +75,11 @@ inject.js（主世界）  ← window CustomEvent →  content.js（隔离世界�
 | collections | `collections` | `awemeId` | 收藏镜像 |
 | followings | `followings` | `uid` | 账号关注镜像 |
 | candidates | `candidates` | `uid` | 扩展自建作者池 |
-| review | `review` | `reviewId` | 只存批次引用，展示时回源 |
 
 - 作品型域 = works / favorites / collections，共用 `mergeWork` 与作者数索引。
 - 作者域 = followings / candidates。
 - 默认分组：`all`（全部）、`uncategorized`（未分组）。
+- 「回顾」域已下线。旧库（DB v13 及之前）里还留着它的 `review` / `review_groups` 两张表：没有升版本删表（回滚旧版会打不开库），不要再把它们接回 `STORES`。
 
 ## 数据契约（最常踩）
 
@@ -87,19 +89,21 @@ inject.js（主世界）  ← window CustomEvent →  content.js（隔离世界�
 4. 播放地址长效优先：`aweme/v1/play/?` 形态不能被短效 CDN 直链覆盖。
 5. `uid/groupId/awemeId` 必须是字符串，`createTime/savedAt` 必须是数字。
 6. 丢失结论只属于完整扫描终态；分块确认写、暂停、取消不得产出。
-7. 作者数排序视图的 `VIEW_EXPIRED` 必须上抛并整轮重载；`AUTHOR_VIEW_INCOMPLETE` 降级 saved 分页。
+7. 作者数排序视图的 `VIEW_EXPIRED` 必须上抛由 `appShell` 统一处理（保留网格与选区退避重试 2 次，耗尽降级 saved 分页）；`AUTHOR_VIEW_INCOMPLETE` 降级 saved 分页。
 8. 分组显示序必须经 `normalizeGroups`（IDB `getAll` 是主键序）。
+9. 自动备份只读库：脏标记挂在 `storage.*` 的写后通知上，不挂在 `STORE_CHANGED` 上；备份默认输出目录走离屏文档页面级下载（SW 直调 `chrome.downloads` 会丢文件名），自定义输出目录由离屏文档经目录句柄写（句柄只存 IndexedDB，SW 不碰；见 docs/08 §10）；疑似丢库的域解除前不写备份，恢复复查走尾部去抖（每次写入重置计时器），且该域有非终态任务（含暂停）时不解除也不自动落盘（欠账保留，手动 force 对非 lost 域不顺延，force 进行中到达合并补跑）。
 
 ## 消息与任务
 
 - 所有消息经 `background/main.js` 的 `App` 实例 `route()`；未知 type 返回错误。
 - 失败响应 `{ error }`；业务错误可能带 `code`。
 - 单条消息硬上限 64MiB：导出 8Mi 字符/块；导入 >16Mi 字符分块、8Mi/块。
-- `STORE_CHANGED` 只在 `changed > 0` 发：≤8 条带 `upserts/addedIds`，超过发裸 bulk。
-- `TASK_DONE` 必须在数据落库与 `STORE_CHANGED` 之后发。
+- `STORE_CHANGED` 只在 `changed > 0` 发：≤8 条带 `upserts/addedIds`，超过发裸 bulk（批量取消族不发，走 `TASK_DONE.deletedIds` 本地收口）。
+- `TASK_DONE` 在数据落库后发送（有 `STORE_CHANGED` 的族先广播后发；批量取消族由 `storeSync.onTaskDone` 先本地摘卡再进 `taskDock.onDone`）。
 - 长任务必须登记 `TaskRegistry`：全局单任务 + FIFO 队列（8），Port 是生命周期，暂停/取消都通过 `taskId`。
 - 任务循环只允许在 `waitForTurn` 与 `checkpoint` 挂起；所有等待必须可被暂停/取消打断。
 - 所有 API 请求走 `RequestGate`（单车道）；批次休息在车道外。
+- 自动备份不登记 `TaskRegistry`、不参与 `BUSY`；状态经 `BACKUP_STATE` 广播，读写走 `BACKUP_RUN` / `BACKUP_GET_STATE` / `BACKUP_ACK_LOST` / `BACKUP_OUTPUT_CHANGED`。
 
 ## 双模式
 
@@ -164,14 +168,25 @@ inject.js（主世界）  ← window CustomEvent →  content.js（隔离世界�
 
 没有统一 CI；测试目录都是可单独运行的实验/校验脚本：
 
-- `tests/pure_compute/`：纯算与凭据的无浏览器回归（按该目录 README 运行）。
-- `tests/like_test/`：点赞签名材料的实测记录与探针。
-- `tests/ui-tool-dialog/`：工具弹窗的静态视觉预览。
+无浏览器 Node 回归脚本（直接 `node <路径>` 运行，零 npm 依赖）：
+
+- `tests/storage_tx/run.mjs`：存储写事务原子性、`onabort` 兜底与 `mergeFn` 失败整批回滚。
+- `tests/task_queue/run.mjs`：TaskRegistry 取消交接、队列上限与 RequestGate 排序/重排/取消退订。
+- `tests/cancel_settlement/run.mjs`：批量取消终态本地摘卡、选区修剪与任务坞唯一 toast。
+- `tests/backup_schedule/run.mjs`：自动备份调度、尾部去抖、busy 避让与 force 合并补跑无浏览器回归。
+- `tests/ui_resilience/run.mjs`：视图 `VIEW_EXPIRED` 退避/降级、隐藏页限速续拉、作者域导入响应瘦身、任务坞字段与按钮注入分批/退避回归。
+
+其他测试目录与探针（非无浏览器回归主入口）：
+
+- `tests/like_test/`：点赞/收藏签名材料的研究日志与探针脚本。
+- `tests/output_dir/smoke.mjs`：自定义输出目录落盘冒烟。
+- `tests/apple-design/`：设计样式静态样张。
+- `tests/backup_schedule/smoke.mjs`：自动备份真实落盘冒烟（默认 Edge，`SMOKE_FAST=1` 跳过安静期等待）。
 
 改完后的最小验证：
 
 1. `chrome://extensions` 重新加载扩展。
-2. 管理页：切六域、切分组、搜索、排序、分页、批量勾选、详情、侧栏。
+2. 管理页：切五域、切分组、搜索、排序、分页、批量勾选、详情、侧栏。
 3. 抖音页：保存按钮、角标、Ctrl/Cmd 点击收录作者。
 4. 任务：发起一次扫描/校准，验证进度、暂停、继续、取消、任务坞收尾。
 5. 双模式各跑一次单条点赞/收藏状态切换。

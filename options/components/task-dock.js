@@ -14,7 +14,7 @@ const ratio = (d) => {
 
 const STATE_TEXT = {
   queued: "QUEUED",
-  running: "SYNCING",
+  running: "SCANNING",
   paused: "PAUSED",
   done: "DONE",
   partial: "PARTIAL",
@@ -47,11 +47,12 @@ const summarize = (template) => (d) => {
 // 数字只在有结论时出现：非终态不写计数（进度由行首指标承担），避免「新增 0 · 更新 0」误导
 const doneDigits = (template) => (d) => (isTerminalStatus(d) ? template(d) : "");
 
-// 扫描族终态数字（点赞/收藏共用；丢失结论仅完整扫描产出，取消时 lostUids 为空）
+// 扫描族终态数字（点赞/收藏共用；丢失结论仅完整扫描产出，取消时 trashIds 为空）。
+// trashIds 在 onDone 内于首次终态渲染与 toast 之前由 pickTrashIds(msg.lostUids) 赋值
 const scanDigits = (d) => {
   const saved = d.saved || {};
   const parts = [`新增 ${n(saved.added)}`, `更新 ${n(saved.updated)}`];
-  if (d.lostUids?.length) parts.push(`已取消 ${n(d.lostUids.length)} 个`);
+  if (d.trashIds?.length) parts.push(`已取消 ${n(d.trashIds.length)} 个`);
   return parts.join(" · ");
 };
 
@@ -72,16 +73,6 @@ const makeScanKind = (label, toastLabel) => ({
   toast: genericToast(toastLabel, scanDigits),
 });
 
-// 作者域校准（关注/候选）：单条失败静默跳过、保留旧值，没有通过/失效分桶，进度的唯一数字
-// 是行首指标，终态只说「更新多少条计数」，未校准确由 statusSuffix 表达
-const makeCalibrateKind = (label, toastLabel) => ({
-  label,
-  progress: (d) => `${n(d.collected ?? d.processed)} / ${n(d.total)}`,
-  summary: summarize(doneDigits((d) => `更新 ${n(d.updated)} 条计数`)),
-  partialOnCancel: true,
-  toast: genericToast(toastLabel, (d) => `更新 ${n(d.updated)} 条计数`),
-});
-
 const makeCancelKind = (label, doneNoun) => ({
   label,
   progress: ratio,
@@ -93,17 +84,25 @@ const makeCancelKind = (label, doneNoun) => ({
     }),
   ),
   toast: (d) => {
-    if (d.status === "failed") return `${label}中断：已${doneNoun} ${n(d.refreshed)} 个，其余保留`;
-    if (d.status === "cancelled" || d.status === "partial") {
-      return `已取消${label}：已${doneNoun} ${n(d.refreshed)} 个，其余保留`;
+    if (d.status === "failed") {
+      return `${label}中断：已${doneNoun} ${n(d.refreshed)} 个，其余保留${d.error ? `（${d.error}）` : ""}`;
     }
-    return `已${doneNoun} ${n(d.refreshed)} 个，${n(d.failed)} 个失败保留`;
+    if (d.status === "cancelled") {
+      return `${label}已中止：已${doneNoun} ${n(d.refreshed)} 个，其余保留`;
+    }
+    if (d.status === "partial") {
+      return `${label}部分完成：已${doneNoun} ${n(d.refreshed)} 个，其余保留`;
+    }
+    return Number(d.failed) > 0
+      ? `${label}完成：已${doneNoun} ${n(d.refreshed)} 个，${n(d.failed)} 个失败保留`
+      : `${label}完成：已${doneNoun} ${n(d.refreshed)} 个`;
   },
 });
 
 // 校准分流三桶（运行中/暂停与终态同构，随进度实时变化）：
-// 通过 = ok（终态读 TASK_DONE 的 refreshed）；失效 = 详情为空子集（progress.invalid /
-// 终态 invalidAwemeIds）；未完成 = 总数 − 通过 − 失效（未判定 + 请求异常条目，都留在源组重试）。
+// 通过 = ok（终态读 TASK_DONE 的 refreshed）；失效 = 详情为空（作品型三域）/ 账号级不可见
+// （作者域）子集（progress.invalid / 终态 invalidAwemeIds）；未完成 = 总数 − 通过 − 失效
+// （未判定 + 请求异常条目，都留在源组重试）。
 // 暂停行保留最后一次 TASK_PROGRESS 快照，因此与运行中同读进度字段——若按终态口径读
 // refreshed/invalidAwemeIds 会全归零，表现为暂停后「0 / N · 通过 0 · 失效 0」
 const calibrateBuckets = (d) => {
@@ -118,43 +117,51 @@ const calibrateBuckets = (d) => {
   return { success, invalid, pending };
 };
 
-const KIND_CONFIG = {
-  syncWorks: {
-    label: "校准作品",
-    // 行首指标口径 = 「已判定」（通过 + 失效），与三桶同源。不能用 processed：请求异常/超时的
-    // 条目也算「处理过」，会出现「180 / 180」还有「未完成 2」的自相矛盾（那 2 条没有结论、
-    // 留在源组等下一轮重试）。用已判定占比后恒有 指标数 = 通过 + 失效，未完成即缺口。
-    progress: (d) => {
-      const { success, invalid } = calibrateBuckets(d);
-      const judged = success + invalid;
-      return Number(d.total) > 0 ? `${n(judged)} / ${n(d.total)}` : n(judged);
-    },
-    // 运行中与终态用同一套三桶文本；限流与失败原因由 statusSuffix 统一追加在末尾
-    // 已确认移入后不再显示「源组剩余 N 条」：续跑的下批数量以导航轨分组计数为准
-    summary: summarize((d) => {
-      const { success, invalid, pending } = calibrateBuckets(d);
-      const parts = [`通过 ${n(success)}`, `失效 ${n(invalid)}`, `未完成 ${n(pending)}`];
-      if (d.calibrateMoveError) parts.push(`移入失败：${d.calibrateMoveError}`);
-      return parts.join(" · ");
-    }),
-    toast: (d) => {
-      const success = Number(d.refreshed) || 0;
-      const invalid = Array.isArray(d.invalidAwemeIds) ? d.invalidAwemeIds.length : 0;
-      const pending = Math.max(0, (Number(d.total) || 0) - success - invalid);
-      const tail = `通过 ${n(success)} · 失效 ${n(invalid)} · 未完成 ${n(pending)}`;
-      // 只读观察页（另一 options 页发起）没有「确认移入」按钮，不要提示本页用户去确认
-      const confirmHint = !d.external && success + invalid > 0 ? "，请确认移入" : "";
-      if (d.status === "failed") return `校准中断：${d.error || "未知错误"}（${tail}）${confirmHint}`;
-      if (d.status === "cancelled" || d.status === "partial") {
-        return `已取消校准：${tail}${confirmHint}`;
-      }
-      return `校准完成：${tail}${confirmHint}`;
-    },
+// 作品型三域 + 作者域（关注/候选）校准共用一套三桶配置：works=syncWorks（历史 kind），
+// 点赞/收藏=calibrateFavorites/calibrateCollections，关注/候选=calibrateFollowings/
+// calibrateCandidates；文案随域标签变化。作者域的三桶语义：通过=ok、失效=账号级不可见、
+// 未完成=error/未判定
+const makeWorkCalibrateKind = (label) => ({
+  label,
+  // 行首指标口径 = 「已判定」（通过 + 失效），与三桶同源。不能用 processed：请求异常/超时的
+  // 条目也算「处理过」，会出现「180 / 180」还有「未完成 2」的自相矛盾（那 2 条没有结论、
+  // 留在源组等下一轮重试）。用已判定占比后恒有 指标数 = 通过 + 失效，未完成即缺口。
+  progress: (d) => {
+    const { success, invalid } = calibrateBuckets(d);
+    const judged = success + invalid;
+    return Number(d.total) > 0 ? `${n(judged)} / ${n(d.total)}` : n(judged);
   },
-  scanFavorites: makeScanKind("同步点赞", "点赞扫描"),
-  scanCollections: makeScanKind("同步收藏", "收藏扫描"),
+  // 运行中与终态用同一套三桶文本；限流与失败原因由 statusSuffix 统一追加在末尾
+  // 已确认移入后不再显示「源组剩余 N 条」：续跑的下批数量以顶栏分组计数为准
+  summary: summarize((d) => {
+    const { success, invalid, pending } = calibrateBuckets(d);
+    const parts = [`通过 ${n(success)}`, `失效 ${n(invalid)}`, `未完成 ${n(pending)}`];
+    if (d.calibrateMoveError) parts.push(`移入失败：${d.calibrateMoveError}`);
+    return parts.join(" · ");
+  }),
+  toast: (d) => {
+    const success = Number(d.refreshed) || 0;
+    const invalid = Array.isArray(d.invalidAwemeIds) ? d.invalidAwemeIds.length : 0;
+    const pending = Math.max(0, (Number(d.total) || 0) - success - invalid);
+    const tail = `通过 ${n(success)} · 失效 ${n(invalid)} · 未完成 ${n(pending)}`;
+    // 只读观察页（另一 options 页发起）没有「确认移入」按钮，不要提示本页用户去确认
+    const confirmHint = !d.external && success + invalid > 0 ? "，请确认移入" : "";
+    if (d.status === "failed") return `校准中断：${d.error || "未知错误"}（${tail}）${confirmHint}`;
+    if (d.status === "cancelled" || d.status === "partial") {
+      return `已取消校准：${tail}${confirmHint}`;
+    }
+    return `校准完成：${tail}${confirmHint}`;
+  },
+});
+
+const KIND_CONFIG = {
+  syncWorks: makeWorkCalibrateKind("校准作品"),
+  calibrateFavorites: makeWorkCalibrateKind("校准点赞"),
+  calibrateCollections: makeWorkCalibrateKind("校准收藏"),
+  scanFavorites: makeScanKind("扫描点赞", "扫描点赞"),
+  scanCollections: makeScanKind("扫描收藏", "扫描收藏"),
   syncFollowings: {
-    label: "同步关注",
+    label: "扫描关注",
     progress: ratio,
     // 取消关注数只作完整扫描的结论：未跑完时它恒为 0，由 statusSuffix 的「未跑完」承担口径，
     // 不再另写一句「取消关注结论未产出」
@@ -166,10 +173,10 @@ const KIND_CONFIG = {
       ),
     ),
     pickTrashIds: (m) => m.lostUids || [],
-    toast: genericToast("关注同步", (d) => `新增关注 ${n(d.added)}，取消关注 ${n(d.lost)}`),
+    toast: genericToast("扫描关注", (d) => `新增关注 ${n(d.added)}，取消关注 ${n(d.lost)}`),
   },
-  calibrateFollowings: makeCalibrateKind("校准关注数据", "关注校准"),
-  calibrateCandidates: makeCalibrateKind("校准候选数据", "候选校准"),
+  calibrateFollowings: makeWorkCalibrateKind("校准关注数据"),
+  calibrateCandidates: makeWorkCalibrateKind("校准候选数据"),
   importWorks: {
     label: "导入作者作品",
     // 总数是平台给出的约数：用「/ 约 N」保留口径
@@ -202,7 +209,7 @@ const KIND_CONFIG = {
         ? d.error || "导出失败"
         : d.status === "cancelled" || d.status === "partial"
           ? "已取消导出，未保存文件"
-          : `导出完成，已下载 ${d.filename || "文件"}`,
+          : `导出完成，已保存 ${d.filename || "文件"}`,
   },
   batchDownload: {
     label: "批量下载",
@@ -241,12 +248,16 @@ const PROGRESS_FIELDS = [
   "phase", "savedCount", "elapsed",
   "zipDone", "zipTotal", "rateLimited",
 ];
-// 终态消息附加字段
+// 终态消息附加字段（常驻行 d 只留渲染/toast/后续交互要读的字段：
+// deletedIds 由 StoreSync.onTaskDone 从原始 message 直接消费，lostUids 已并入 trashIds，
+// failedAwemeIds 在 onDone 内读完并入 calibrateSuccessIds，三者不重复挂到行对象；
+// invalidAwemeIds 仍被 calibrateBuckets 与校准 toast 读取，必须保留）
 const DONE_FIELDS = [
-  "refreshed", "failed", "skipped", "changed", "saved", "lost", "lostUids",
-  "added", "updated", "collected", "deletedIds", "elapsed",
+  "refreshed", "failed", "skipped", "changed", "saved", "lost",
+  "added", "updated", "collected", "elapsed",
   "unavailable", "failedIds", "invalid", "filename",
-  "failedAwemeIds", "invalidAwemeIds",
+  "invalidAwemeIds",
+  "okCount", "abnormalCount", "processed", "total",
 ];
 
 function makeButton(text, cls, onClick) {
@@ -282,10 +293,10 @@ class TaskDock {
   #settleWaiter = null;
 
   constructor() {
-    // 坞头 ×：隐藏整坞（不取消任务、不清行）；重新打开走导航轨「任务」入口
+    // 坞头 ×：隐藏整坞（不取消任务、不清行）；重新打开走顶栏「任务」入口
     dom.taskDockToggle.addEventListener("click", () => this.hide());
-    // 导航轨底部分组顶部「任务」入口：开 / 合悬浮坞
-    dom.btnTaskDock.addEventListener("click", () => this.toggleFromRail());
+    // 顶栏右侧「任务」入口：开 / 合悬浮坞
+    dom.btnTaskDock.addEventListener("click", () => this.toggle());
   }
 
   // 注入终态收口等待器：onDone 据此把终态展示推迟到本域 STORE_CHANGED flush 落笔之后，
@@ -331,12 +342,15 @@ class TaskDock {
     return false;
   }
 
-  // 导航轨「校准」入口的补闸：同源组存在终态但尚未「确认移入」的校准行时，
+  // 顶栏「校准」入口的补闸：同域同源组存在终态但尚未「确认移入」的校准行时，
   // 不允许直接再起一批（否则本批已完成的通过/失效条目会被重复请求；批次续跑本身
-  // 也只走导航轨入口，任务坞不再提供「继续校准」）
-  hasUnconfirmedCalibrate(sourceGroupId = null) {
+  // 也只走顶栏入口，任务坞不再提供「继续校准」）。
+  // 必须带 domain：点赞/收藏校准分别在各自域内建目标组，组 id 虽全局唯一，但按域
+  // 限定可避免跨域任务互相误挡
+  hasUnconfirmedCalibrate(domain, sourceGroupId = null) {
     for (const item of this.#items.values()) {
       if (!item.calibrate || !DONE_STATUSES.has(item.data.status)) continue;
+      if (domain && item.data.domain !== domain) continue;
       if (sourceGroupId && item.calibrate.sourceGroupId !== sourceGroupId) continue;
       const d = item.data;
       if (d.calibrateConfirmed) continue;
@@ -399,7 +413,7 @@ class TaskDock {
         trashed: false,
         settling: false,
         // 校准分流：终态由 onDone 从 batch + failedAwemeIds/invalidAwemeIds 算出两桶；
-        // 确认移入后由 sync.js 回填实际移动数（源组剩余不再进坞，续跑看导航轨分组计数）
+        // 确认移入后由 sync.js 回填实际移动数（源组剩余不再进坞，续跑看顶栏分组计数）
         calibrateSuccessIds: [],
         calibrateInvalidIds: [],
         calibrateSuccessMoved: 0,
@@ -431,7 +445,7 @@ class TaskDock {
     dom.taskDockBody.appendChild(root);
     // 本页新起的任务自动弹坞；手动隐藏只对当前这批任务生效（新任务仍弹，作为操作反馈）
     if (autoShow) this.#setVisible(true);
-    // 条目数变化会切换单/多任务排版（单任务把计数并入摘要行），整批重渲
+    // 条目数变化会切换坞头点阵显隐，整批重渲
     this.#renderAll();
     return item;
   }
@@ -545,7 +559,7 @@ class TaskDock {
     d.status = status;
     d.processed =
       Number(msg.processed) || Number(msg.collected) ||
-      (Number(msg.refreshed) || 0) + (Number(msg.failed) || 0) || // skipped=未判定，不计入已同步
+      (Number(msg.refreshed) || 0) + (Number(msg.failed) || 0) || // skipped=未判定，不计入已判定
       d.processed;
     d.total = Number(msg.total) || d.total;
     d.collected = Number(msg.collected) || d.processed;
@@ -556,12 +570,16 @@ class TaskDock {
     // 校准分流三桶：成功 = 已判定前缀 − 全部失败；失效 = 详情为空子集（failedAwemeIds 里
     // 的异常/超时条目不算失效，留源组等下一轮重试）；未完成 = 总数 − 通过 − 失效
     if (item.calibrate) {
-      const batch = item.calibrate.batch || [];
+      // 作者域校准的批次由 background 从源组选定并在 TASK_DONE 回传 batch（按处理序的 uid
+      // 序列）；作品型三域沿用 options 预取的 awemeIds 批次（msg.batch 缺省）
+      const batch = (
+        Array.isArray(msg.batch) && msg.batch.length > 0 ? msg.batch : item.calibrate.batch || []
+      ).map(String);
       const processed = Math.min(Number(msg.processed) || 0, batch.length);
       const prefix = batch.slice(0, processed);
       const failedSet = new Set((msg.failedAwemeIds || []).map(String));
-      const prefixSet = new Set(prefix.map(String));
-      d.calibrateSuccessIds = prefix.filter((id) => !failedSet.has(String(id)));
+      const prefixSet = new Set(prefix);
+      d.calibrateSuccessIds = prefix.filter((id) => !failedSet.has(id));
       d.calibrateInvalidIds = (msg.invalidAwemeIds || [])
         .map(String)
         .filter((id) => prefixSet.has(id));
@@ -575,8 +593,8 @@ class TaskDock {
     d.finishedAt = Date.now();
     d.cancelling = false;
 
-    // 终态与 UI 刷新原子同步：先等本域 STORE_CHANGED flush（整域重载）落笔再翻终态，
-    // 期间摘要即终态结果、徽标右侧追加「· UPDATING」且不渲染任何按钮（「关闭」尚不存在
+    // 终态与 UI 刷新原子同步：先等本域待落笔刷新落笔再翻终态（取消族已在上游 onTaskDone 同步摘卡，
+    // 本地摘卡路径无在途 flush 立即放行；兜底整域刷新路径等待本轮重载完成），期间摘要即终态结果、徽标右侧追加「· UPDATING」且不渲染任何按钮（「关闭」尚不存在
     // → 刷新前坞不可能消失）。changed=0 的任务无广播，waiter 查表落空立即放行
     d.settling = true;
     this.#render(item);
@@ -609,7 +627,7 @@ class TaskDock {
   // sync×2 / domain-scan / author-import×2 / batch 取消）。payload 可为对象或 async 函数
   //（domain-scan-sync 的条件 await secUid 在载荷构造内完成）；closeFirst=true 绑定端口后
   // 先关确认弹窗再发送（batch 取消入口的时序约定）。返回 { taskId, bindFailed, error?, response? }
-  // 供需要返回值的调用点映射各自约定（各域同步入口的 {error}/{taskId}、startWorksImportFor 的 null）
+  // 供需要返回值的调用点映射各自约定（各域扫描入口的 {error}/{taskId}、startWorksImportFor 的 null）
   async launchRemote({ taskId = crypto.randomUUID(), begin, payload, queueFullText = "已有任务在运行", closeFirst = false }) {
     this.begin({ taskId, ...begin });
     // 控制端口绑不上就不启动：无端口的任务无法在关页时取消，会变成静默幽灵任务
@@ -720,24 +738,24 @@ class TaskDock {
       // 空表：隐坞 + 入口置灰 + 角标归零
       this.#renderHead();
     } else {
-      // 两条 → 一条（或反之）要切换单/多任务排版，整批重渲
+      // 条目数变化要切换坞头点阵显隐，整批重渲
       this.#renderAll();
     }
   }
 
-  // 坞头 ×：隐藏整坞（行数据保留，重新打开走导航轨「任务」入口）
+  // 坞头 ×：隐藏整坞（行数据保留，重新打开走顶栏「任务」入口）
   hide() {
     if (this.#items.size === 0) return;
     this.#setVisible(false);
   }
 
-  // 导航轨「任务」入口：隐藏 → 立即显示；可见 → 立即隐藏。
-  toggleFromRail() {
+  // 顶栏「任务」入口：隐藏 → 立即显示；可见 → 立即隐藏。
+  toggle() {
     if (this.#items.size === 0) return;
     this.#setVisible(dom.taskDock.classList.contains("hidden"));
   }
 
-  // 域操作入口（导航轨校准/同步等）在任务运行中改作「显示任务坞」入口
+  // 域操作入口（工具菜单校准/扫描等）在任务运行中改作「显示任务坞」入口
   expand() {
     if (this.#items.size === 0) return;
     this.#setVisible(true);
@@ -751,16 +769,16 @@ class TaskDock {
     if (visible) {
       dock.classList.remove("hidden");
       document.body.classList.add("task-dock-open");
-      this.#syncRailEntry(items);
+      this.#syncTaskEntry(items);
       return;
     }
     if (dock.classList.contains("hidden")) {
-      this.#syncRailEntry(items);
+      this.#syncTaskEntry(items);
       return;
     }
     dock.classList.add("hidden");
     document.body.classList.remove("task-dock-open");
-    this.#syncRailEntry(items);
+    this.#syncTaskEntry(items);
   }
 
   // 非终态 kind/status 签名：status 变化也要通知（queued→running→paused 的锁条件相同，
@@ -813,7 +831,6 @@ class TaskDock {
   #render(item) {
     const data = item.data;
     const cfg = configOf(data.kind);
-    const single = this.#items.size === 1;
     item.els.root.dataset.status = data.status;
     item.els.label.textContent = data.label;
     // 队列态摘要：显示排队/暂停信息与任务目标（避免「忘记导入的是谁」）；
@@ -834,10 +851,10 @@ class TaskDock {
     }
     const metric = cfg.progress ? cfg.progress(data) : ratio(data);
 
-    // 单任务：坞头已有任务名与状态词，条目行把计数并入摘要（178 / 180 · 通过 178 · …）；
-    // 多任务：计数独立占行首右侧，摘要独占下一行
-    item.els.count.textContent = single ? "" : metric;
-    item.els.summary.textContent = single ? (summary ? `${metric} · ${summary}` : metric) : summary;
+    // 行首恒为「任务名 + 状态词 + 右侧计数」，摘要独占下一行；坞头不承载任务详情，
+    // 1 个与多个任务共用同一套行结构，条目数变化只切换坞头点阵，不跳版
+    item.els.count.textContent = metric;
+    item.els.summary.textContent = summary;
 
     item.els.statusMain.textContent = this.#statusLabel(data);
     item.els.statusSuffix.textContent = data.settling ? " · UPDATING" : "";
@@ -897,16 +914,16 @@ class TaskDock {
       return;
     }
 
-    // 与旧同步弹窗一致：失败/丢失条目直接给「移入稍后删除」，不提供额外的列表弹窗
+    // 与旧扫描弹窗一致：失败/丢失条目直接给「移入稍后删除」，不提供额外的列表弹窗
     if (failed > 0 && !data.trashed && typeof item.onTrash === "function") {
       const moveBtn = makeButton("移入稍后删除", "dy-btn-ghost dy-btn-danger", () => this.#trashFailed(item));
       moveBtn.disabled = data.trashing;
       item.els.actions.appendChild(moveBtn);
     }
     // 校准分流：一次确认同时移「通过 → 校准通过」「失效 → 稍后删除」；确认前再起一批会把
-    // 本批已完成的条目重复请求（导航轨入口另由 hasUnconfirmedCalibrate 拦截）。
+    // 本批已完成的条目重复请求（顶栏入口另由 hasUnconfirmedCalibrate 拦截）。
     // 未完成（skipped/可重试错误）不动，仍留在源分组。
-    // 批次续跑不设按钮：确认移入后直接回导航轨「校准」取下一批（分组与排序都按点击时状态），
+    // 批次续跑不设按钮：确认移入后直接回顶栏「校准」取下一批（分组与排序都按点击时状态），
     // 这里只留一行剩余数量的被动提示，避免任务坞里出现第二套入口语义
     if (item.calibrate) {
       if (calibratePending) {
@@ -995,24 +1012,17 @@ class TaskDock {
     if (items.length === 0) {
       this.#setVisible(false);
       this.#syncTaskState(items);
-      this.#syncRailEntry(items);
+      this.#syncTaskEntry(items);
       return;
     }
     // 非终态（queued/running/paused）即「有活跃任务」：驱动设置锁等外围守卫
     this.#syncTaskState(items);
     const single = items.length === 1;
     dom.taskDock.classList.toggle("single", single);
-    dom.taskDock.classList.toggle("multi", !single);
-    // 单任务：坞头即任务名；多任务：坞头只写「任务」，条目数用点阵表达
-    dom.taskDockTitle.textContent = single ? items[0].data.label : "任务";
-    const first = items[0].data;
-    dom.taskDockStatus.dataset.status = first.status;
-    const statusMain = dom.taskDockStatus.querySelector(".sync-status-main");
-    const statusSuffix = dom.taskDockStatus.querySelector(".sync-status-suffix");
-    if (statusMain) statusMain.textContent = this.#statusLabel(first);
-    if (statusSuffix) statusSuffix.textContent = first.settling ? " · UPDATING" : "";
+    // 坞头恒为通用「任务」：任务名、状态词与进度全在条目行内，单任务只隐藏任务点阵
+    dom.taskDockTitle.textContent = "任务";
     this.#renderPips(items);
-    this.#syncRailEntry(items);
+    this.#syncTaskEntry(items);
   }
 
   // 坞头任务点阵：一任务一颗，颜色即状态；超过 8 条先铺 8 颗再挂 +N
@@ -1036,15 +1046,15 @@ class TaskDock {
     }
   }
 
-  // 导航轨入口状态：角标 = 未收尾任务数（运行/排队/暂停/结算中），终态未关闭不计
-  #syncRailEntry(items) {
+  // 顶栏任务入口状态：角标 = 未收尾任务数（运行/排队/暂停/结算中），终态未关闭不计
+  #syncTaskEntry(items) {
     const pending = items.filter((item) => !DONE_STATUSES.has(item.data.status) || item.data.settling).length;
     const open = !dom.taskDock.classList.contains("hidden");
     dom.btnTaskDock.disabled = items.length === 0;
     dom.btnTaskDock.classList.toggle("is-open", open);
     dom.btnTaskDock.setAttribute("aria-expanded", String(open));
-    dom.railTaskBadge.textContent = pending > 99 ? "99+" : String(pending);
-    dom.railTaskBadge.classList.toggle("hidden", pending === 0);
+    dom.taskBadge.textContent = pending > 99 ? "99+" : String(pending);
+    dom.taskBadge.classList.toggle("hidden", pending === 0);
   }
 }
 

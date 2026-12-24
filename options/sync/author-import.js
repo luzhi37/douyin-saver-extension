@@ -4,15 +4,16 @@ import { dialog, buildConfirmMessage } from '../components/dialog.js';
 import { taskDock } from '../components/task-dock.js';
 import { applyTrashMoveLocal } from '../data/trash-move.js';
 
-// ---------- 工具弹窗（清理 + 作者入库 + uid/抖音号反查） ----------
-// 菜单「工具」弹窗（2026-12-09 改版）：三张分组卡片——清理（点赞/收藏/候选）、
-// 按主页链接入库（作品/候选）、反查作者主页（uid/抖音号 + 结果行）。动作钮为
-// 24px tinted 次级钮，输入为空时禁用；清理走红字破坏性色。
-// 校准/同步入口已于 2026-11-23 收回导航轨（「校准」「同步」两个按钮，按当前域能力启用）：
-// 校准按当前分组重取记录（works/followings/candidates），同步扫描账号原生列表
-//（favorites/collections/followings）。
-// 清理 = 本地短操作：关注全集比对后把点赞/收藏域未关注作者的作品、候选域已关注作者
-// 移入「稍后删除」（候选域无账号同步源，重叠比对即其原「同步」按钮功能，现归本弹窗）。
+// ---------- 工具弹窗（作者入库 + uid/抖音号反查）+ 清理（顶栏工具菜单） ----------
+// 菜单「工具」弹窗（2026-12-09 改版）：两张分组卡片——按主页链接入库（作品/候选）、
+// 反查作者主页（uid/抖音号 + 结果行）。动作钮为 24px tinted 次级钮，输入为空时禁用。
+// 清理分区已于 2026-12-16 移入顶栏工具菜单「清理」图标（按当前域启用，见 shared/domains.js
+// canCleanup）：关注全集比对后把点赞/收藏域未关注作者的作品、候选域已关注作者移入
+// 「稍后删除」（候选域无账号扫描源，重叠比对即其原「扫描」按钮功能）。
+// 校准/扫描入口已于 2026-11-23 收回工具菜单（2026-12-08 迁入顶栏，「校准」「扫描」两个
+// 按钮按当前域能力启用）：校准按当前分组重取记录（works/favorites/collections/followings/
+// candidates），扫描 = 扫描账号原生列表（favorites/collections/followings）。
+// 清理 = 本地短操作（不经任务坞/队列），确认后移入「稍后删除」；
 // 作品域入库 = 任务坞长任务（TASK_PROGRESS/TASK_DONE，取消走 CANCEL_TASK）；
 // 候选域入库 = IMPORT_CANDIDATE 单请求收录作者档案（短操作，不登记任务坞/队列：
 // 按钮 busy 态保护请求往返，终态 toast/签名引导就地收口，发出即清空输入）。
@@ -35,13 +36,7 @@ class AuthorImport {
   #uidLink = null;
   #uidCopyBtn = null;
   #uidProfileUrl = "";
-  #btnCleanupFavorites = null;
-  #btnCleanupCollections = null;
-  #btnCleanupCandidates = null;
   #cleanupBusy = false;
-  // 弹窗代际：关闭/重开自增，清理短操作在 await 后校验，防止已关闭会话的迟到结果
-  // 把确认层推进新的工具弹窗
-  #cleanupGen = 0;
   // 候选域入库单请求短锁：保护整个请求往返（按钮 busy 态），防重复提交
   #candidatesBusy = false;
   // 反查短锁：uid / 抖音号共用一张结果卡，同一时刻只允许一个查询在途
@@ -50,11 +45,10 @@ class AuthorImport {
   // 反查代际：关闭/重开自增，await 后校验，防止已关闭会话的迟到结果写进新弹窗
   #resolveGen = 0;
 
-  // ---------- 工具弹窗（清理 + 作者入库 + uid/抖音号反查） ----------
+  // ---------- 工具弹窗（作者入库 + uid/抖音号反查） ----------
   openDialog() {
     // B6 队列：任务运行中仍可打开工具弹窗提交新的入库任务（入队排队）
-    this.#cleanupGen++;
-    // 结构来自 options.html 的 toolDialogTemplate（三张分组卡片 + 结果行，零动态节点）
+    // 结构来自 options.html 的 toolDialogTemplate（两张分组卡片 + 结果行，零动态节点）
     const body = document
       .getElementById("toolDialogTemplate")
       .content.firstElementChild.cloneNode(true);
@@ -70,9 +64,6 @@ class AuthorImport {
     this.#uidResult = body.querySelector(".import-result");
     this.#uidLink = body.querySelector(".import-result-link");
     this.#uidCopyBtn = body.querySelector(".btn-copy-uid-link");
-    this.#btnCleanupFavorites = body.querySelector(".btn-cleanup-favorites");
-    this.#btnCleanupCollections = body.querySelector(".btn-cleanup-collections");
-    this.#btnCleanupCandidates = body.querySelector(".btn-cleanup-candidates");
     dialog.showDialog("工具", body, [], () => this.closeDialog(), { autoFocus: false });
 
     btnWorks.addEventListener("click", () => this.startWorksImport());
@@ -99,14 +90,10 @@ class AuthorImport {
       input.addEventListener("input", () => this.#syncInputButtons());
     }
     this.#syncInputButtons();
-    this.#btnCleanupFavorites.addEventListener("click", () => this.#cleanupUnfollowed("favorites"));
-    this.#btnCleanupCollections.addEventListener("click", () => this.#cleanupUnfollowed("collections"));
-    this.#btnCleanupCandidates.addEventListener("click", () => this.#cleanupFollowedCandidates());
   }
 
   closeDialog() {
     dialog.closeDialog();
-    this.#cleanupGen++;
     this.#resolveGen++;
     this.#worksInput = this.#candidatesInput = null;
     this.#worksBtn = null;
@@ -117,44 +104,45 @@ class AuthorImport {
     this.#uidCopyBtn = null;
     this.#uidProfileUrl = "";
     this.#resolveBusy = "";
-    this.#btnCleanupFavorites = this.#btnCleanupCollections = null;
-    this.#btnCleanupCandidates = null;
+  }
+
+  // ---------- 清理入口（顶栏工具菜单「清理」） ----------
+  // 按当前域路由：favorites/collections → 清理未关注作者作品；candidates → 清理已关注作者。
+  // 其余域无清理能力（工具菜单项 disabled + DOMAINS_META.canCleanup 兜底），直接忽略。
+  runCleanup(domain) {
+    if (domain === "favorites" || domain === "collections") return this.#cleanupUnfollowed(domain);
+    if (domain === "candidates") return this.#cleanupFollowedCandidates();
+    return undefined;
   }
 
   // 清理流程公共前置：加载关注主键集（失败/为空拒绝）并解析本域「稍后删除」分组。
-  // 弹窗关闭/重开（gen 变化）返回 null，调用方直接退出。
-  async #prepareCleanup(domain, gen) {
+  async #prepareCleanup(domain) {
     const followedOk = await services.loadAuthorUidSets();
-    if (gen !== this.#cleanupGen) return null;
     if (!followedOk) {
       dialog.showToast("读取关注域失败，请稍后重试", "error");
       return null;
     }
     if (state.followedUids.size === 0) {
-      dialog.showToast("关注域暂无数据，请先同步关注域后再清理", "info");
+      dialog.showToast("关注域暂无数据，请先扫描关注域后再清理", "info");
       return null;
     }
     const groupsRes = await services.bgMsg({ type: "GET_GROUPS", domain });
-    if (gen !== this.#cleanupGen) return null;
     return {
       trashGroup: (groupsRes.groups || []).find((g) => g.name === config.TRASH_GROUP_NAME),
     };
   }
 
-  // 两个清理入口共用的状态机：busy 检查、按钮禁用、代际捕获与 finally 恢复单点维护
+  // 两个清理入口共用的状态机：busy 检查与 finally 恢复单点维护
   async #withCleanupTask(fn) {
     if (this.#cleanupBusy) {
       dialog.showToast("正在处理中，请稍候", "info");
       return;
     }
     this.#cleanupBusy = true;
-    this.#setCleanupButtonsDisabled(true);
-    const gen = this.#cleanupGen;
     try {
-      return await fn(gen);
+      return await fn();
     } finally {
       this.#cleanupBusy = false;
-      this.#setCleanupButtonsDisabled(false);
     }
   }
 
@@ -162,8 +150,8 @@ class AuthorImport {
   // 判定口径：作品 uid 不在关注全集（无 uid 的作品不参与判定，避免误移）；已位于
   // 「稍后删除」分组的条目不重复计入；关注域为空时拒绝执行。
   async #cleanupUnfollowed(domain) {
-    return this.#withCleanupTask(async (gen) => {
-      const ctx = await this.#prepareCleanup(domain, gen);
+    return this.#withCleanupTask(async () => {
+      const ctx = await this.#prepareCleanup(domain);
       if (!ctx) return;
       const meta = config.DOMAINS_META[domain];
       const trashGroup = ctx.trashGroup;
@@ -171,7 +159,6 @@ class AuthorImport {
       const ids = [];
       let res = await services.bgMsg({ type: "GET_" + domain.toUpperCase(), groupId: "all", page: 0 });
       for (;;) {
-        if (gen !== this.#cleanupGen) return;
         if (res.error) {
           dialog.showToast(`读取${meta.label}域失败：${res.error}`, "error");
           return;
@@ -216,7 +203,7 @@ class AuthorImport {
     );
   }
 
-  // 确认后的实际移动：进度态就地改写确认层；关闭期间锁 X/Esc，成功/失败均回工具弹窗
+  // 确认后的实际移动：进度态就地改写确认层；关闭期间锁 X/Esc，成功/失败均关闭确认层回页面
   async #moveTrash(domain, ids, unit, moveFn) {
     dialog.updateDialog("正在移入稍后删除…", `<p>正在移动 ${ids.length}${unit}…</p>`);
     state.preventDialogClose = true;
@@ -234,25 +221,18 @@ class AuthorImport {
     }
   }
 
-  #setCleanupButtonsDisabled(disabled) {
-    for (const btn of [this.#btnCleanupFavorites, this.#btnCleanupCollections, this.#btnCleanupCandidates]) {
-      if (btn) btn.disabled = disabled;
-    }
-  }
-
   // ---------- 清理候选域已关注作者 ----------
-  // 候选域无账号同步源（原「同步」按钮功能迁入本弹窗）：按关注域 uid 全集做本地重叠比对
+  // 候选域无账号扫描源（原「扫描」按钮功能迁入清理）：按关注域 uid 全集做本地重叠比对
   // （不发网络请求），重叠作者确认后移入「稍后删除」分组（不自动删除，保留候选分组与
   // savedAt 台账）。判定口径同点赞/收藏清理：已位于「稍后删除」的条目不重复计入；
   // 关注域为空时拒绝执行，避免「零重叠」的假阳性结论。
   async #cleanupFollowedCandidates() {
-    return this.#withCleanupTask(async (gen) => {
-      const ctx = await this.#prepareCleanup("candidates", gen);
+    return this.#withCleanupTask(async () => {
+      const ctx = await this.#prepareCleanup("candidates");
       if (!ctx) return;
       const trashGroup = ctx.trashGroup;
       // 候选域作者档案单发全量（无分页），一次取回后本地比对；已位于「稍后删除」的跳过
       const res = await services.bgMsg({ type: "GET_CANDIDATES", groupId: "all" });
-      if (gen !== this.#cleanupGen) return;
       if (res.error || !Array.isArray(res.candidates)) {
         dialog.showToast("读取候选域失败：" + (res.error || "未知错误"), "error");
         return;

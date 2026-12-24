@@ -4,9 +4,12 @@ import { CONFIG, DOMAIN_CONFIG } from "../core.js";
 import { authorKeyOf } from "../../shared/author-sort.js";
 
 const DB_NAME = "douyin-saver";
+// v13 及之前的库还带 review / review_groups 两张表（已移除的回顾域，只存批次引用、无数据
+// 价值）。功能下线没有升版本删表：删表要走 versionchange，之后回滚到旧版会因版本更高打不开
+// 库。两张表留在旧库里不可见、无代码触碰，与旧 likes 表同一处理
 const DB_VERSION = 13;
-// 有 groupId 语义的数据 store（作者域/回顾域同样需要分组计数）
-const DATA_STORES = new Set(["works", "favorites", "collections", "followings", "candidates", "review"]);
+// 有 groupId 语义的数据 store（作者域同样需要分组计数）
+const DATA_STORES = new Set(["works", "favorites", "collections", "followings", "candidates"]);
 
 // 作品型三域同构：同一套索引，新增索引只改这里
 const WORK_INDEXES = ["groupId", "savedAt_id", "groupId_savedAt_id", "groupId_uid_sort", "uid_sort"];
@@ -45,9 +48,6 @@ const STORES = {
   collections_author_counts: { keyPath: ["groupId", "key"] },
   candidates: { keyPath: "uid", indexes: ["groupId"] },
   candidates_groups: { keyPath: "id" },
-  // 回顾域只存引用：reviewId 为 `${batchId}:${sourceId}`，sourceId 回源域取完整记录
-  review: { keyPath: "reviewId", indexes: ["groupId"] },
-  review_groups: { keyPath: "id" },
 };
 
 // 复合索引名 → keyPath（其余同名同路径）。尾部拼主键使索引键全序唯一：
@@ -63,6 +63,17 @@ const INDEX_KEY_PATHS = {
   uid_sort: ["uid", "createTime", "savedAt", "awemeId"],
 };
 
+// 事务失败兜底：显式 abort / deleteDatabase / 回调异常中止只触发 abort 而不触发 error。
+// resolve/reject 本身幂等，事务已提交后再 reject 是安全的 no-op；只有 oncomplete 才能确认提交。
+function onTxAbort(tx, reject, getError = null) {
+  tx.onabort = () => {
+    reject((getError && getError()) || tx.error || new Error("TX_ABORTED"));
+  };
+  tx.onerror = () => {
+    reject((getError && getError()) || tx.error || new Error("TX_ERROR"));
+  };
+}
+
 // ---------- Storage ----------
 // IndexedDB 封装层；单例连接以 #db 私有字段持有（首次打开后缓存 Promise）。
 class Storage {
@@ -76,6 +87,8 @@ class Storage {
   #authorCountsSeeded = new Set();
   #authorCountsDirty = new Map(); // storeName -> { mode, rev }
   #authorCountsSeeding = new Map(); // storeName -> Promise
+  // 写后通知回调（setWriteListener 注入，main.js 接到 BackupManager）
+  #onWrite = null;
 
   getRevision(storeName) {
     return this.#revisions.get(storeName) || 0;
@@ -160,7 +173,7 @@ class Storage {
   #applyCountDeltas(tx, storeName, deltas) {
     if (deltas.size === 0) return;
     const cfg = DOMAIN_CONFIG[storeName];
-    // 六域配置保证 groupsName 存在；缺失是开发期错误，不能静默丢计数
+    // 五域配置保证 groupsName 存在；缺失是开发期错误，不能静默丢计数
     const groupStore = tx.objectStore(cfg.groupsName);
     let net = 0;
     const updateGroup = (groupId, delta) => {
@@ -287,6 +300,7 @@ class Storage {
       (db) =>
         new Promise((resolve, reject) => {
           const tx = db.transaction(storeName, "readonly");
+          onTxAbort(tx, reject);
           const req = build(tx.objectStore(storeName));
           req.onsuccess = () => resolve(transform(req.result));
           req.onerror = () => reject(req.error);
@@ -320,7 +334,7 @@ class Storage {
         };
       });
       tx.oncomplete = () => resolve(results);
-      tx.onerror = () => reject(tx.error);
+      onTxAbort(tx, reject);
     });
   }
 
@@ -352,7 +366,45 @@ class Storage {
         };
       });
       tx.oncomplete = () => resolve(found.filter((key) => key != null));
-      tx.onerror = () => reject(tx.error);
+      onTxAbort(tx, reject);
+    });
+  }
+
+  // 多表存在性批量检查（GET_WORK_PRESENCE 用）：单只读事务跨多个 store 逐 key getKey，
+  // 返回 { [storeName]: 命中的主键数组 }（各表保留入参首次出现顺序并去重），不物化记录值
+  async getExistingKeysMulti(storeNames, keys) {
+    const unique = [];
+    const seen = new Set();
+    for (const key of keys || []) {
+      if (key == null || seen.has(key)) continue;
+      seen.add(key);
+      unique.push(key);
+    }
+    const found = {};
+    for (const name of storeNames) found[name] = [];
+    if (unique.length === 0) return found;
+    const db = await this.#openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeNames, "readonly");
+      const slotsByStore = {};
+      for (const name of storeNames) {
+        const slots = new Array(unique.length);
+        slotsByStore[name] = slots;
+        const store = tx.objectStore(name);
+        unique.forEach((key, i) => {
+          const req = store.getKey(key);
+          req.onsuccess = () => {
+            slots[i] = req.result ?? null;
+          };
+        });
+      }
+      tx.oncomplete = () => {
+        for (const name of storeNames) {
+          found[name] = slotsByStore[name].filter((key) => key != null);
+        }
+        resolve(found);
+      };
+      onTxAbort(tx, reject);
     });
   }
 
@@ -361,7 +413,7 @@ class Storage {
     return this.#req(storeName, (store) => store.getAllKeys(), (v) => v || []);
   }
 
-  // 按索引区间取主键集合（不物化记录值）：随机回顾按来源域/分组抽样用
+  // 按索引区间取主键集合（不物化记录值）：导航轨「校准」按分组取 id、删除分组取组内记录用
   async getAllKeysByIndex(storeName, indexName, range = null) {
     return this.#req(
       storeName,
@@ -375,8 +427,9 @@ class Storage {
 
   // 数据写事务统一骨架：同一事务内维护 *_groups.count；shouldBump 决定提交后是否推进
   // 写入代际（字段补丁未改分页键时跳过，避免打废作者视图）。
-  // 请求级失败走 fail(err)：保持「拒绝 Promise 但不中止事务」的既有语义
-  //（不引入 tx.abort()，避免改变半提交时的可见行为）。
+  // 失败语义：fail(err)（请求失败 / 合并抛错 / mutate 同步异常）立即 reject 并主动 tx.abort()
+  // 整批回滚；显式 abort / deleteDatabase 等外部中止由 onTxAbort 兜底 reject。只有 oncomplete
+  // 真正提交后才推进 rev，写后通知也由调用方在 await 成功之后触发（中止/失败绝不标脏）。
   #writeTx(storeName, mutate, { shouldBump = () => true } = {}) {
     const groupsName = DOMAIN_CONFIG[storeName].groupsName;
     const countsName = this.#authorCountsName(storeName);
@@ -385,20 +438,49 @@ class Storage {
         new Promise((resolve, reject) => {
           const names = countsName ? [storeName, groupsName, countsName] : [storeName, groupsName];
           const tx = db.transaction(names, "readwrite");
-          mutate({
-            tx,
-            store: tx.objectStore(storeName),
-            groupsName,
-            countsStore: countsName ? tx.objectStore(countsName) : null,
-            fail: reject,
-          });
+          let fatalError = null;
+          const fail = (err) => {
+            if (!fatalError) {
+              fatalError = err instanceof Error ? err : new Error(String(err || "TX_ABORTED"));
+            }
+            reject(fatalError);
+            try {
+              tx.abort();
+            } catch (_) {
+              /* 事务已结束或正在中止 */
+            }
+          };
+          onTxAbort(tx, reject, () => fatalError);
+          try {
+            mutate({
+              tx,
+              store: tx.objectStore(storeName),
+              groupsName,
+              countsStore: countsName ? tx.objectStore(countsName) : null,
+              fail,
+            });
+          } catch (err) {
+            fail(err);
+            return;
+          }
           tx.oncomplete = () => {
+            if (fatalError) return;
             if (shouldBump()) this.#bumpRevision(storeName);
             resolve();
           };
-          tx.onerror = () => reject(tx.error);
         }),
     );
+  }
+
+  // 写后通知（自动备份的脏标记入口，见 docs/08 §9）：只对实际落库的写触发，由 main.js
+  // 接到 BackupManager。放在这里而不是各 STORE_CHANGED 发出点——写入只有本文件这一个
+  // 入口，任何写都绕不过；kind 区分 "write"（增删改）/ "clear"（整域清空，合法归零）
+  setWriteListener(fn) {
+    this.#onWrite = typeof fn === "function" ? fn : null;
+  }
+
+  #notifyWrite(storeName, kind) {
+    if (this.#onWrite) this.#onWrite(storeName, kind);
   }
 
   async putBatch(storeName, items) {
@@ -451,10 +533,11 @@ class Storage {
             this.#applyAuthorDeltas(tx, storeName, authorDeltas);
           }
         };
-        req.onerror = () => fail(req.error);
+        req.onerror = () => fail(req.error || new Error("IDB_REQUEST_ERROR"));
       }
     });
     if (orphanWritten) this.#invalidateAuthorCounts(storeName);
+    this.#notifyWrite(storeName, "write");
   }
 
   // 单事务字段级补丁：逐条 get → mergeFn(old, item) → put。
@@ -483,7 +566,9 @@ class Storage {
         const deltas = new Map();
         const authorDeltas = new Map();
         let pending = unique.size;
+        let mergeFailed = false;
         const settle = () => {
+          if (mergeFailed) return;
           if (--pending === 0) {
             this.#applyCountDeltas(tx, storeName, deltas);
             this.#applyAuthorDeltas(tx, storeName, authorDeltas);
@@ -492,13 +577,15 @@ class Storage {
         for (const item of unique.values()) {
           const req = store.get(item[keyPath]);
           req.onsuccess = () => {
+            if (mergeFailed) return;
             const old = req.result || null;
             let merged;
             try {
               merged = mergeFn(old, item);
             } catch (err) {
+              // mergeFn 抛错 = 整批失败：主动中止事务回滚全部已 put 记录，不再结算计数差量
+              mergeFailed = true;
               fail(err);
-              settle();
               return;
             }
             if (!merged) {
@@ -542,14 +629,17 @@ class Storage {
             settle();
           };
           req.onerror = () => {
-            fail(req.error);
-            settle();
+            if (mergeFailed) return;
+            mergeFailed = true;
+            fail(req.error || new Error("IDB_REQUEST_ERROR"));
           };
         }
       },
       { shouldBump: () => keysChanged },
     );
     if (orphanWritten) this.#invalidateAuthorCounts(storeName);
+    // 只有实际写入才通知：mergeFn 全部返回 null（内容无变化）的一轮不触发备份
+    if (patched > 0) this.#notifyWrite(storeName, "write");
     return { patched, skipped, keysChanged, ids };
   }
 
@@ -578,9 +668,10 @@ class Storage {
             this.#applyAuthorDeltas(tx, storeName, authorDeltas);
           }
         };
-        req.onerror = () => fail(req.error);
+        req.onerror = () => fail(req.error || new Error("IDB_REQUEST_ERROR"));
       }
     });
+    this.#notifyWrite(storeName, "write");
   }
 
   async clear(storeName) {
@@ -591,6 +682,7 @@ class Storage {
       if (countsStore) countsStore.clear();
     });
     this.#invalidateAuthorCounts(storeName);
+    this.#notifyWrite(storeName, "clear");
   }
 
   // 索引键游标扫描：不反序列化记录值，逐条回调 (indexKey, primaryKey)。
@@ -599,6 +691,7 @@ class Storage {
     const db = await this.#openDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(storeName, "readonly");
+      onTxAbort(tx, reject);
       const req = tx.objectStore(storeName).index(indexName).openKeyCursor(range, direction);
       req.onsuccess = () => {
         const cursor = req.result;
@@ -778,7 +871,7 @@ class Storage {
           }
           tx.oncomplete = () =>
             resolve(result ? { ...result, rev: revAtStart } : { mode: "stats", rev: revAtStart });
-          tx.onerror = () => reject(tx.error);
+          onTxAbort(tx, reject);
         }),
     );
   }
@@ -790,6 +883,7 @@ class Storage {
     const db = await this.#openDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(countsName, "readonly");
+      onTxAbort(tx, reject);
       const store = tx.objectStore(countsName);
       const req =
         groupId === "all"
@@ -869,7 +963,7 @@ class Storage {
         }
       };
       tx.oncomplete = () => resolve({ ids, short });
-      tx.onerror = () => reject(tx.error);
+      onTxAbort(tx, reject);
       run();
     });
   }
@@ -895,6 +989,7 @@ class Storage {
     const db = await this.#openDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(storeName, "readonly");
+      onTxAbort(tx, reject);
       const req = tx.objectStore(storeName).index(indexName).openCursor(range, direction);
       const items = [];
       let lastKey = null;
@@ -920,6 +1015,28 @@ class Storage {
     return this.#req(storeName, (store) => store.index(indexName).count(value));
   }
 
+  // 多区间计数（同一 store / 同一索引）：单 readonly 事务内并发发全部 count(range)，
+  // 返回与 ranges 严格对位的数字数组。侧栏作者头「入库分组分布」按 groupId_uid_sort
+  // 逐组取本作者条数——只读索引、不物化记录；分组数很少（通常 < 10），事务数从 N 收到 1
+  async countIndexRanges(storeName, indexName, ranges) {
+    if (!ranges || ranges.length === 0) return [];
+    const db = await this.#openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, "readonly");
+      const index = tx.objectStore(storeName).index(indexName);
+      const counts = new Array(ranges.length).fill(0);
+      ranges.forEach((range, i) => {
+        const req = index.count(range);
+        req.onsuccess = () => {
+          counts[i] = Number(req.result) || 0;
+        };
+        req.onerror = () => reject(req.error);
+      });
+      tx.oncomplete = () => resolve(counts);
+      onTxAbort(tx, reject);
+    });
+  }
+
   // 分组表 + 计数：计数已并入 groups.count，读取只需 groups 一张小表。
   // total 取非 all 分组计数之和（对账口径与 tab 数字一致）
   async getGroupsWithStats(groupsName) {
@@ -941,6 +1058,7 @@ class Storage {
     const db = await this.#openDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(storeName, "readonly");
+      onTxAbort(tx, reject);
       const req = tx.objectStore(storeName).getAll();
       req.onsuccess = () => resolve(req.result || []);
       req.onerror = () => reject(req.error);
@@ -967,8 +1085,8 @@ class Storage {
         }
       };
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+      onTxAbort(tx, reject);
+    }).then(() => this.#notifyWrite(storeName, "groups"));
   }
 }
 const storage = new Storage();

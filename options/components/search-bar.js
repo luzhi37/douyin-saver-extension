@@ -29,8 +29,7 @@ class SearchBar {
     worksViewModel.syncPagingState();
   }
 
-  // 作品型三域（works/favorites/collections）与回顾域作品批次共用作品视图；
-  // 回顾域作者批次走作者视图
+  // 作品型三域（works/favorites/collections）共用作品视图，作者型两域走作者视图
   #isWorkRecordDomain() {
     return utils.isWorkRecordDomain();
   }
@@ -81,9 +80,12 @@ class SearchBar {
   }
 
   syncFilterUI() {
-    // 下拉（类型/作品排序/作者域排序同构）：值文案随激活项，选中项常规字重 +
-    // 尾随勾选图标（与 aria-selected 同步）
+    // 下拉（类型/作品排序/作者域排序同构）：选中项常规字重 + 尾随勾选图标
+    //（与 aria-selected 同步）；三个触发器都是纯图标，值文案写进 aria-label
     this.#selects.type.sync(this.#searchState.workType, "全部");
+    // 类型触发器图标随选中类型换（全部=漏斗 / 视频=漏斗+播放卡 / 图集=漏斗+叠页）：
+    // 三张 svg 常驻，显隐由 #sbType[data-work-type] 纯 CSS 驱动（见 options.css「顶栏图标下拉」）
+    dom.sbType.dataset.workType = this.#searchState.workType;
     // 排序下拉：排序键与方向合并为单值（key-desc / key-asc），两域各自一套 token
     const dir = this.#searchState.reverse ? "asc" : "desc";
     this.#selects.sort.sync(`${this.#searchState.sort}-${dir}`, "保存时间(降)");
@@ -102,7 +104,7 @@ class SearchBar {
     this.#closeAllSelectMenus();
   }
 
-  // 显式搜索：输入不即时响应，回车（IME 组合中让位）或点击 🔍 才实施
+  // 显式搜索：输入不即时响应，回车（IME 组合中让位）或点击 🔍 才实施。
   applySearchInput() {
     this.#searchState.keyword = dom.searchInput.value;
     // 实施搜索后输入框失焦：光标不再滞留文本区，键盘焦点交还给页面（避免后续按键被输入框吞掉）
@@ -113,7 +115,7 @@ class SearchBar {
   // ✕ 按钮：仅清除搜索输入文本（去掉关键词过滤），其余筛选（排序/类型）就地保留
   clearSearchInput() {
     dom.searchInput.value = "";
-    if (!this.#searchState.keyword) return; // 无关键词：无过滤可去，无需重渲
+    if (!this.#searchState.keyword) return; // 无可去条件，无需重渲
     this.#searchState.keyword = "";
     this.refreshGridView(true);
   }
@@ -149,7 +151,7 @@ class SearchBar {
           this.syncFilterUI();
           this.refreshGridView(true);
         },
-        { optionAttr: "data-type" },
+        { optionAttr: "data-type", announceValue: true },
       ),
       sort: new SelectMenu(
         dom.sbSort,
@@ -173,7 +175,7 @@ class SearchBar {
             this.refreshGridView(true);
           }
         },
-        { optionAttr: "data-sort" },
+        { optionAttr: "data-sort", announceValue: true },
       ),
       followSort: new SelectMenu(
         dom.sbFollowSort,
@@ -185,7 +187,7 @@ class SearchBar {
           this.syncFilterUI();
           this.refreshGridView(true);
         },
-        { optionAttr: "data-fsort" },
+        { optionAttr: "data-fsort", announceValue: true },
       ),
     };
   }

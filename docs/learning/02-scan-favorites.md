@@ -6,7 +6,7 @@
 
 ## 1. 要解决的问题
 
-用户点“同步点赞”，期望：
+用户点“扫描点赞”，期望：
 
 - 把账号当前点赞列表拉下来，和本地 `favorites` 域对齐；
 - 拉取过程中能看到进度，能暂停、继续、取消；
@@ -226,7 +226,7 @@ const lostUids = !cancelled && !lastError ? writer.lostIds() : [];
 
 ## 10. 怎么验证
 
-1. 打开管理页，进入点赞域，点“同步点赞”。
+1. 打开管理页，进入点赞域，点“扫描点赞”。
 2. 观察任务坞：`queued → running`，进度逐页增长。
 3. 点“暂停”：行变 `PAUSED`；再点“继续”，确认从原进度继续，不是从 0。
 4. 再点“取消”：确认已扫部分仍在，任务终态是 `已取消`，没有“已取消 N 个”的丢失数字。
@@ -258,5 +258,5 @@ const lostUids = !cancelled && !lastError ? writer.lostIds() : [];
 | `background/tasks/task-registry.js` `TaskRegistry` | 队列、暂停/继续/取消、端口生命周期 |
 | `background/tasks/request-gate.js` `requestGate` | 全局请求车道 |
 | `background/core.js` `utils.createRequestBatcher` / `createRateLimitGuard` | 批次休息、限流退避 |
-| `options/sync/domain-scan-sync.js` `syncDomain` / `moveLostToTrash` | 启动扫描、丢失条目移入“稍后删除” |
+| `options/sync/domain-scan-sync.js` `scanDomain` / `moveLostToTrash` | 启动扫描、丢失条目移入“稍后删除” |
 | `options/components/task-dock.js` `KIND_CONFIG` / `TASK_PROGRESS` | 任务坞展示与终态收口 |

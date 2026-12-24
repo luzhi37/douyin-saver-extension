@@ -19,7 +19,4 @@
   var root = document.documentElement;
   root.dataset.themePref = pref;
   root.dataset.theme = pref === "auto" ? (dark ? "dark" : "light") : pref;
-
-  // 左侧导航轨固定收起态（纯图标）：不读旧偏好、不随窗口宽度展开，避免首帧闪动。
-  root.dataset.rail = "collapsed";
 })();
