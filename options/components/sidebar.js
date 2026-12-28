@@ -244,6 +244,9 @@ class Sidebar {
     // 作者域记录删除（侧栏「移除候选域」或主网格批量删除）后回正作者头：侧栏是跨域
     // 常驻工作区，当前作者被删不能等下次打开才更新 chip / 双域按钮
     store.on("author-records-removed", (event) => this.#onAuthorRecordsRemoved(event));
+    // 主键集整体刷新/清空（loadAuthorUidSets、作者域导入/重置、后台 STORE_CHANGED 节流刷新）：
+    // 侧栏跨域常驻，作者不变时也要同步成员 chip 与候选按钮态
+    store.on("author-uid-sets-changed", () => this.#onAuthorUidSetsChanged());
     if (typeof ResizeObserver === "function") {
       this.#fillObserver = new ResizeObserver(() => this.#scheduleFillCheck());
       this.#fillObserver.observe(dom.sidebarBody);
@@ -400,9 +403,14 @@ class Sidebar {
     state.sidebarLoading = false;
     this.#headerLoaded = 0;
     this.#listEnded = false;
+    // 每次打开（含同作者重开）都重新播种成员资格，并作废此前在途的档案回包成员写入；
+    // 打开后的 render/切域不重算，仍走面板缓存（见 #resolveAuthorMembership）
+    this.#membershipRevision++;
+    this.#authorMembership = { uid: "", followed: false, candidate: false };
     this.#authorHead.apply(author);
-    // 作品型三域的摘要没有统计；已打开作者域也可能缺少档案字段——都由后台按 uid 补一次
-    this.#authorHead.hydrate(author.uid);
+    // 作品型三域的摘要没有统计；已打开作者域也可能缺少档案字段——都由后台补一次；
+    // 旧作品 uid 可能为空，同时带上已从 profileUrl 解析出的 secUid 供后台兜底定位
+    this.#authorHead.hydrate(author.uid, secUid);
 
     const needsExpand = dom.sidebar.classList.contains("sidebar-zero");
     if (needsExpand) {
@@ -437,19 +445,18 @@ class Sidebar {
     });
   }
 
-  // 作者头成员资格推断（关注/候选两域各自独立）：唯一事实源是 #authorMembership 缓存。
-  // 换作者时初始化一次——作者域当前记录本身即成员资格，其余域只认本地主键集；之后仅由 GET_AUTHOR_BY_UID 回包与
-  // 加入/移除动作校正。不能每次按 state.domain 现算：侧栏是跨域常驻工作区，作者域记录
-  // 被删后当前域不再代表成员资格，按钮会一直卡在「移除候选域」
+  // 作者头成员资格（关注/候选两域各自独立）：面板内唯一事实源是 #authorMembership 缓存。
+  // 每次 openSidebar 先清空缓存 uid（上方已做），此处按「打开入口域 + 当前主键集」播种——
+  // 点击哪一域的卡，state.domain 就是那次的入口域；打开后的 render / 切域不再按 state.domain
+  // 现算，只由 GET_AUTHOR_BY_UID 回包、主键集整体刷新与加入/移除/删除收口校正
   #resolveAuthorMembership(followed = null, isCandidate = null) {
     const info = this.#authorHead.author;
     const uid = info?.uid != null ? String(info.uid) : "";
     if (this.#authorMembership.uid !== uid) {
-      const authorDomain = config.AUTHOR_RECORD_DOMAINS.includes(state.domain);
       this.#authorMembership = {
         uid,
-        followed: (authorDomain && state.domain === "followings") || state.followedUids.has(uid),
-        candidate: (authorDomain && state.domain === "candidates") || state.candidateUids.has(uid),
+        followed: state.domain === "followings" || state.followedUids.has(uid),
+        candidate: state.domain === "candidates" || state.candidateUids.has(uid),
       };
     }
     if (followed !== null || isCandidate !== null) {
@@ -483,24 +490,40 @@ class Sidebar {
     this.#syncAuthorDomainActions();
   }
 
-  // 作者头候选域动作按钮 + 成员资格 chip：候选域按钮按成员资格适配——非成员显示「加入」
-  // （user-plus），成员显示「移除」（user-minus，点击弹移除确认）；chip 文案 = 成员域标签
-  // （关注 / 候选 / 关注·候选），均非成员时隐藏（关注成员资格只展示，无动作入口）
+  // 主键集整体刷新后的头部收口：按最新主键集重算当前作者两域成员资格（只读集合，不按
+  // state.domain 推断），推进成员代际拦截更早发起的 GET_AUTHOR_BY_UID 旧回包
+  #onAuthorUidSetsChanged() {
+    const info = this.#authorHead.author;
+    const uid = info?.uid != null ? String(info.uid) : "";
+    if (!uid) return;
+    this.#membershipRevision++;
+    this.#authorMembership = {
+      uid,
+      followed: state.followedUids.has(uid),
+      candidate: state.candidateUids.has(uid),
+    };
+    this.#syncAuthorDomainActions();
+  }
+
+  // 作者头候选域动作按钮 + 成员域 chip（「关注」「候选」两个独立 chip，命中才显示、均非成员
+  // 隐藏；候选按钮按成员资格适配——非成员显示「加入」，成员显示「移除」，关注无动作入口）
   #syncAuthorDomainActions(followed = null, isCandidate = null) {
     const candidateBtn = dom.sidebarAuthorToggleCandidate;
+    const followingFlag = dom.sidebarAuthorFollowingFlag;
+    const candidateFlag = dom.sidebarAuthorCandidateFlag;
     if (!candidateBtn) return;
     const info = this.#authorHead.author;
     const hasUid = Boolean(info?.uid);
     candidateBtn.classList.toggle("hidden", !hasUid);
     if (!hasUid) {
-      dom.sidebarAuthorStatus.classList.add("hidden");
+      followingFlag?.classList.add("hidden");
+      candidateFlag?.classList.add("hidden");
       return;
     }
     const member = this.#resolveAuthorMembership(followed, isCandidate);
     this.#applyDomainToggle(candidateBtn, member.candidate, "候选域");
-    const labels = [member.followed ? "关注" : "", member.candidate ? "候选" : ""].filter(Boolean);
-    dom.sidebarAuthorStatus.textContent = labels.join("·");
-    dom.sidebarAuthorStatus.classList.toggle("hidden", labels.length === 0);
+    followingFlag?.classList.toggle("hidden", !member.followed);
+    candidateFlag?.classList.toggle("hidden", !member.candidate);
   }
 
   // 单个域按钮自适应：图标 + aria 按成员资格切换

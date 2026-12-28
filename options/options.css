@@ -389,9 +389,9 @@ optgroup {
 }
 
 /* ===== 顶栏（左：域切换按钮组 + 当前域名；右：搜索/类型/排序/批量/工具控件簇
-   紧接任务 / 设置按钮，整体靠右对齐）。顶栏自身不换行，域切换恒左、任务与设置恒右；
-   空间不足时右侧控件簇内部折行。顶栏止于右侧作品栏坞左缘（body 网格第 1 列），
-   右侧作品栏开合会改变顶栏可用宽 ===== */
+   紧接任务 / 设置按钮，整体靠右对齐）。顶栏恒单行不换行，域切换恒左、任务与设置恒右；
+   空间不足时只由搜索场收缩吸收宽度（搜索场 min-width:0 + overflow:hidden）。
+   顶栏止于右侧作品栏坞左缘（body 网格第 1 列），右侧作品栏开合会改变顶栏可用宽 ===== */
 #topBar {
   position: sticky;
   top: 0;
@@ -618,8 +618,9 @@ optgroup {
 }
 
 /* 右侧控件簇：搜索 + 类型/排序/批量/工具靠右对齐（margin-left:auto 吸收余量），
-   与最右「任务 / 设置」按钮组成右端控件区。顶栏自身 nowrap（域切换恒左、任务与设置
-   恒右），空间不足时控件簇内部在「搜索场」与「尾部筛选簇」之间折行 */
+   与最右「任务 / 设置」按钮组成右端控件区。顶栏与控件簇恒 nowrap：空间不足时只压缩
+   搜索场（.sb-field flex:1 1 140 / min-width:0），不再把尾部图标簇折到第二行
+   （避免两行高度下 align-items:center 把左右两端按钮悬在上下两行之间） */
 .topbar-controls {
   display: flex;
   align-items: center;
@@ -628,15 +629,16 @@ optgroup {
   min-width: 0;
   max-width: max-content;
   margin-left: auto;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
-/* 右侧尾部簇：域筛选 + 批量 + 工具菜单作为整体参与折行 */
+/* 右侧尾部簇：域筛选 + 批量 + 工具菜单固定不收缩、不折行，组内 4px 紧凑图标间距 */
 .topbar-tail {
   display: flex;
   align-items: center;
-  gap: var(--dy-sp-8);
+  gap: var(--dy-sp-4);
   flex: 0 0 auto;
+  flex-wrap: nowrap;
 }
 
 /* 顶栏纯图标入口（批量开关 / 管理分组 / 类型 / 排序）：外观完全由「控制条纯图标按钮」
@@ -840,8 +842,8 @@ body.batch-mode #btnBatch {
 }
 
 /* ===== 顶栏左侧域切换按钮组（横向分段轨道 + 激活滑块） =====
-   外框高 32px（padding 2×2 + 按钮 28px），与顶栏 48px（8 + 32 + 8）同模数；
-   纯图标按钮，语义只挂 aria-label（项目内不提供 tooltip） */
+   外框 172×32（5×32 宽按钮 + 4×2 间距 + 2×2 内距），宽与顶栏其余 32px 图标钮同模数，
+   与顶栏 48px（8 + 32 + 8）同高；纯图标按钮，语义只挂 aria-label（项目内不提供 tooltip） */
 .domain-switch {
   position: relative;
   display: flex;
@@ -867,11 +869,11 @@ body.batch-mode #btnBatch {
 }
 
 /* 域切换按钮：常态/悬浮/按下态继承 .bar-icon-btn；此处定横向紧凑几何与滑块上方定位。
-   特异性高于紧凑层的 .bar-icon-btn 32×32 覆写 */
+   特异性高于紧凑层的 .bar-icon-btn 32×32 覆写（高 28、宽 32，与全局 32px 钮模数对齐） */
 .domain-switch .ds-btn {
   position: relative;
   z-index: 1;
-  width: 36px;
+  width: 32px;
   height: 28px;
 }
 
@@ -1644,16 +1646,30 @@ body.batch-mode .work-card:not(.work-skeleton) .work-media::after {
   color: var(--dy-primary);
 }
 
-.sidebar-author-status {
+/* 作者域成员 chip（关注绿 / 候选紫，与作品卡 chip 同色语义）：命中才显示，均非成员隐藏；
+   软底色 + 统一 8px 圆角 + 13px 正文令牌；昵称过长时昵称先省略，chip 不收缩 */
+.sidebar-author-flag {
   flex-shrink: 0;
-  color: var(--dy-c-mint);
+  padding: 0 var(--dy-sp-4);
+  border-radius: var(--ui-radius);
   font-size: var(--dy-fs-body);
   font-weight: 500;
   line-height: var(--dy-lh-body);
+  white-space: nowrap;
 }
 
-.sidebar-author-status.hidden {
+.sidebar-author-flag.hidden {
   display: none;
+}
+
+.sidebar-author-flag-following {
+  color: var(--ui-green-text);
+  background: var(--ui-green-soft);
+}
+
+.sidebar-author-flag-candidate {
+  color: var(--ui-purple-text);
+  background: var(--ui-purple-soft);
 }
 
 /* 校准异常标记：最近一次校准显示作者私密/不存在/作品不可见/取数失败时，
@@ -4288,13 +4304,11 @@ body.dialog-open .sidebar-body {
 /* 搜索输入框（顶栏内）：只收文本输入与清除/搜索、结果数；
    类型/排序下拉已移出框外，与框并排 */
 .sb-field {
-  /* basis 0：换行判定按下方 min-width 计；180px 保证输入框在折行前仍可用
-     （不会被压成只剩图标的窄条），空间不足时按序折行。
-     宽屏下按 240px 保持紧凑（仍能完整显示占位提示与计数）；
-     行宽不足时先一路收缩到 120px（框内图标 + 结果数的真实下限），
-     仍放不下才让尾部控件二次换行 */
-  flex: 1 1 120px;
-  min-width: 120px;
+  /* 单行弹性搜索场：宽屏按 flex-basis 紧凑占位（上限见紧凑层 260px），
+     窄窗优先收缩自身（min-width:0 + overflow:hidden，#searchInput 同为 min-width:0），
+     把空间让给不收缩的尾部图标簇与任务/设置按钮；盒内溢出只裁切内部，不外溢挤压相邻组 */
+  flex: 1 1 140px;
+  min-width: 0;
   max-width: 240px;
   display: flex;
   align-items: center;
@@ -4329,8 +4343,9 @@ body.dialog-open .sidebar-body {
 .sb-domain-filters {
   display: flex;
   align-items: center;
-  gap: 4px 8px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
 }
 
 .sb-domain-filters.hidden {
@@ -5381,11 +5396,6 @@ body.batch-mode .following-card.range-anchor {
 .sidebar-author-head {
   background: var(--ui-bg-panel);
   box-shadow: inset 0 -1px 0 var(--ui-separator);
-}
-
-.sidebar-author-status {
-  color: var(--ui-green-text);
-  font-size: var(--dy-fs-body);
 }
 
 .sidebar-work-item {

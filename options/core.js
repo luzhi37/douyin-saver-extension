@@ -259,7 +259,8 @@ export const dom = {
   sidebarBody: document.querySelector("#sidebarBody"),
   sidebarWorksGrid: document.querySelector("#sidebarWorksGrid"),
   sidebarAuthorName: document.querySelector("#sidebarAuthorName"),
-  sidebarAuthorStatus: document.querySelector("#sidebarAuthorStatus"),
+  sidebarAuthorFollowingFlag: document.querySelector("#sidebarAuthorFollowingFlag"),
+  sidebarAuthorCandidateFlag: document.querySelector("#sidebarAuthorCandidateFlag"),
   sidebarAuthorCalibrate: document.querySelector("#sidebarAuthorCalibrate"),
   sidebarAuthorSubMeta: document.querySelector("#sidebarAuthorSubMeta"),
   sidebarAuthorGroups: document.querySelector("#sidebarAuthorGroups"),
@@ -354,6 +355,8 @@ const COALESCE_NOTIFY_EVENTS = new Set([
   "batchMode",
   "grid-load-idle",
   "grid-layout-changed",
+  // 作者主键集整体刷新（loadAuthorUidSets 成功 / 导入重置）：无参幂等，消费方重读最新集合
+  "author-uid-sets-changed",
 ]);
 
 export const store = {
@@ -1105,10 +1108,13 @@ export const services = {
     return (res[meta.itemKey] || []).filter((f) => f && f.uid);
   },
 
-  // 按 uid 直取作者档案（关注/候选各一条，主键读取）：侧栏作者头在作品型三域
-  // 只有作者摘要时补统计/成员资格，不物化作者域全量。失败返回 null 保持摘要降级
-  async loadAuthorByUid(uid) {
-    const res = await this.bgMsg({ type: "GET_AUTHOR_BY_UID", uid: String(uid) }).catch(() => null);
+  // 按 uid 直取作者档案（关注/候选各一条）：侧栏作者头跨域补统计/成员资格。
+  // 旧作品可能缺 uid，透传 secUid 让后台按主页标识兜底；失败返回 null 保持摘要降级
+  async loadAuthorByUid(uid, secUid = "") {
+    const id = uid != null ? String(uid).trim() : "";
+    const sec = secUid != null ? String(secUid).trim() : "";
+    if (!id && !sec) return null;
+    const res = await this.bgMsg({ type: "GET_AUTHOR_BY_UID", uid: id, secUid: sec }).catch(() => null);
     if (!res || res.error) return null;
     return { followings: res.followings || null, candidates: res.candidates || null };
   },
@@ -1151,6 +1157,9 @@ export const services = {
     if (!res || res.error || !Array.isArray(res.followings) || !Array.isArray(res.candidates)) return false;
     state.followedUids = new Set(res.followings.map(String));
     state.candidateUids = new Set(res.candidates.map(String));
+    // 主键集被整体替换：通知侧栏作者头同步当前作者成员 chip/按钮（合帧幂等；作品卡 chip
+    // 由调用方 syncAuthorFlags 原地收口）
+    store.notify("author-uid-sets-changed");
     return true;
   },
 

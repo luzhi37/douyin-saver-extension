@@ -230,7 +230,7 @@ class ImportExport {
   }
 
   // 作者域整域替换（重置/导入）后的主键集同步：重置直接清空对应集合（零往返），
-  // 导入从 background 重取；当前在作品型三域时原地 patch 挂载卡作者 chip（不整刷）
+  // 导入从 background 重取；作品卡 chip 原地 patch，侧栏成员 chip 经 author-uid-sets-changed 同步
   async #syncAuthorUids(domain, cleared) {
     if (cleared) {
       if (domain === "followings") state.followedUids = new Set();
@@ -241,6 +241,7 @@ class ImportExport {
     if (config.WORK_RECORD_DOMAINS.includes(state.domain)) {
       gridRegistry.activeWorkRecordGrid().syncAuthorFlags();
     }
+    store.notify("author-uid-sets-changed");
   }
 
   // 大文件分块上行：逐块 await（SW 按 transferId 缓冲、末块拼回全文走既有 import()）。

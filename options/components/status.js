@@ -1,7 +1,7 @@
 // ---------- Status ----------
 // 状态/快照页：Tab 模式捕获状态。2026-12-01 并入设置弹窗，本类不再拥有独立弹窗：
 // render(root) 由 Settings.openPanel 调用，写入设置模板内的状态容器（容器 ID 与原状态弹窗模板一致）。
-// 浏览器特征 / Cookie 的只读键值表已移除——「独立模式」页的凭据缓存行展开即显示全文。
+// 浏览器特征 / Cookie 的只读键值表已移除——「凭据缓存」分区的行展开即显示全文。
 import { services } from '../core.js';
 
 // Tab 模式九项（名称 + 提示/描述 + 状态）：设置模板只留容器，此处按表生成。
@@ -62,7 +62,7 @@ class Status {
     await this.#refresh();
   }
 
-  // 同面板内重查最新状态（Settings.#switchView 进入快照视图时调用）：不重绑监听
+  // 同面板内重查最新状态（Settings 在点击目录「Tab 模式诊断」或滚动进入诊断分区时调用）：不重绑监听
   async refresh() {
     if (this.#dialogBody) await this.render(this.#dialogBody);
   }
