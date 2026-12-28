@@ -39,7 +39,7 @@ class StoreSync {
   // 批量取消族无 STORE_CHANGED，由 onTaskDone 在兜底整域刷新前登记或直接同步摘卡；其它未登记场景
   // （changed=0、本地摘卡完成、非当前域）查表落空立即放行
   #pendingFlushByDomain = new Map(); // domain -> { promise, resolve, flushing }
-  // 作者域 bulk 后的作者 chip 刷新节流：大量循环关注/候选校准会连续广播，每次 flush
+  // 作者域 bulk 后的主键集刷新节流：大量循环关注/候选校准会连续广播，每次 flush
   // 都 loadAuthorUidSets + 全网格 toggle 会叠成每秒多次；固定 2s 窗口内的首次触发，
   // 后续变更只标 dirty，不重置窗口（终态最后一批最迟 2s 内刷新）
   #authorChipTimer = null;
@@ -101,9 +101,9 @@ class StoreSync {
     if (Array.isArray(message.upserts) && message.upserts.length > 0) {
       const isAuthorDomain = config.AUTHOR_RECORD_DOMAINS.includes(message.domain);
       if (isAuthorDomain) {
-        // 作品型三域正在显示：作者域成员/档案变了，按既有 2s 节流刷新作者 chip；
-        // 作者域记录主键是 uid，不能进入下面按 awemeId 取键的作品域管线
-        if (config.WORK_RECORD_DOMAINS.includes(state.domain)) this.#scheduleAuthorChipRefresh();
+        // 作者域成员/档案变了：按既有 2s 节流刷新主键集（作品卡作者 chip 与侧栏成员 chip
+        // 同源）；作者域记录主键是 uid，不能进入下面按 awemeId 取键的作品域管线
+        this.#scheduleAuthorChipRefresh();
         if (message.domain !== state.domain) return;
         const addedIds = new Set((message.addedIds || []).map(String));
         const map = this.#authorUpserts.get(message.domain) || new Map();
@@ -162,8 +162,8 @@ class StoreSync {
     return this.#pendingFlushByDomain.get(domain)?.promise || Promise.resolve();
   }
 
-  // 作者主键集刷新尾部（三处共用）：到达后仅当仍在作品型三域时原地 patch 挂载卡作者 chip
-  //（不整刷；失败降级为不显示 chip——作者域删除/移动不广播，切域刷新即兜底）
+  // 作者主键集刷新尾部：到达后仅当仍在作品型三域时原地 patch 挂载卡作者 chip
+  //（不整刷；侧栏作者头由 loadAuthorUidSets 内的 author-uid-sets-changed 事件同步）
   #applyAuthorUidSets(ok) {
     if (ok && config.WORK_RECORD_DOMAINS.includes(state.domain)) {
       gridRegistry.activeWorkRecordGrid().syncAuthorFlags();
@@ -205,13 +205,10 @@ class StoreSync {
       if (bulkDomains.has(domain)) authorUpsertsByDomain.delete(domain);
     }
     if (bulkDomains.has(state.domain)) store.refreshGroups();
-    // 作者域变更（无点载荷）：作品型三域可见时刷新作者主键集并原地 patch 卡片作者 chip
-    //（不整刷；若同批还有当前域整刷，重载后仍用更新后的集合渲染）——此时首屏必已过，
+    // 作者域变更（无点载荷 bulk）：刷新主键集并原地 patch 作品卡作者 chip、经事件同步侧栏
+    //（任意当前域都要刷：侧栏跨域常驻，关注/候选域下成员变更同样要反映到主键集）——此时首屏必已过，
     // 无需 whenFirstScreen 错峰
-    if (
-      config.WORK_RECORD_DOMAINS.includes(state.domain) &&
-      (bulkDomains.has("followings") || bulkDomains.has("candidates"))
-    ) {
+    if (bulkDomains.has("followings") || bulkDomains.has("candidates")) {
       this.#scheduleAuthorChipRefresh();
     }
     const work = [];
@@ -309,8 +306,8 @@ class StoreSync {
     worksViewModel.syncCount();
   }
 
-  // 作者 chip 刷新节流（见字段注释）：首次变更起 2s 窗口，窗口内只标 dirty；
-  // 定时器触发时再检查当前域，切到作者域期间无需刷作品卡 chip
+  // 作者主键集刷新节流（见字段注释）：首次变更起 2s 窗口，窗口内只标 dirty；
+  // 定时器到点在所有域都重取主键集（loadAuthorUidSets 通知侧栏），作品卡 chip 仅在作品域原地 patch
   #scheduleAuthorChipRefresh() {
     this.#authorChipDirty = true;
     if (this.#authorChipTimer) return;
@@ -318,7 +315,6 @@ class StoreSync {
       this.#authorChipTimer = null;
       if (!this.#authorChipDirty) return;
       this.#authorChipDirty = false;
-      if (!config.WORK_RECORD_DOMAINS.includes(state.domain)) return;
       services.loadAuthorUidSets().then((ok) => this.#applyAuthorUidSets(ok));
     }, 2000);
   }

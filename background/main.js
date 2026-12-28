@@ -255,23 +255,27 @@ class App {
           },
           r,
         ),
-      // 作者域成员资格主键集：两域主键并行直取（keyPath=uid），不物化记录
+      // 作者域成员资格主键集：两域主键并行直取（keyPath=uid），不物化记录；
+      // 主键统一转字符串（兼容历史数字主键），与前端 Set.has(String(uid)) 同一口径
       GET_AUTHOR_UID_SETS: async (m, r) => {
         const [followings, candidates] = await Promise.all([
           followingsHandlers.getAllKeys(),
           candidatesHandlers.getAllKeys(),
         ]);
-        r({ ok: true, followings, candidates });
+        r({ ok: true, followings: followings.map(String), candidates: candidates.map(String) });
       },
-      // 按 uid 直取关注/候选作者档案（侧栏作者头跨域补统计/成员资格）
+      // 按 uid 直取关注/候选作者档案（侧栏作者头跨域补统计/成员资格）：
+      // getByUid 兼容历史数字主键，并在 uid 缺失/未命中时按 secUid 兜底；返回 uid 统一字符串
       GET_AUTHOR_BY_UID: async (m, r) => {
-        const uid = String(m.uid || "");
-        if (!uid) return r({ error: "BAD_PARAMS" });
+        const uid = m.uid != null ? String(m.uid).trim() : "";
+        const secUid = m.secUid != null ? String(m.secUid).trim() : "";
+        if (!uid && !secUid) return r({ error: "BAD_PARAMS" });
         const [following, candidate] = await Promise.all([
-          storage.get(CONFIG.STORAGE_KEYS.FOLLOWINGS, uid),
-          storage.get(CONFIG.STORAGE_KEYS.CANDIDATES, uid),
+          followingsHandlers.getByUid(uid, secUid),
+          candidatesHandlers.getByUid(uid, secUid),
         ]);
-        r({ ok: true, followings: following || null, candidates: candidate || null });
+        const norm = (rec) => (rec ? { ...rec, uid: String(rec.uid ?? "") } : null);
+        r({ ok: true, followings: norm(following), candidates: norm(candidate) });
       },
       // 侧栏作者头学到的作者统计回写（关注/候选两域）：作品型三域没有作者记录，
       // 打开作者作品栏时把 profile 权威作品数与首屏最近发布时间补进作者域既有记录——

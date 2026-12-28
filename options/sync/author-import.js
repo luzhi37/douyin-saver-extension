@@ -1,8 +1,9 @@
 // ---------- AuthorImport（工具） ----------
-import { config, state, services } from '../core.js';
+import { config, state, store, services } from '../core.js';
 import { dialog, buildConfirmMessage } from '../components/dialog.js';
 import { taskDock } from '../components/task-dock.js';
 import { applyTrashMoveLocal } from '../data/trash-move.js';
+import { gridRegistry } from '../grids/grid-registry.js';
 
 // ---------- 工具弹窗（作者入库 + uid/抖音号反查）+ 清理（顶栏工具菜单） ----------
 // 菜单「工具」弹窗（2026-12-09 改版）：两张分组卡片——按主页链接入库（作品/候选）、
@@ -360,6 +361,14 @@ class AuthorImport {
         return;
       }
       const f = res.candidate || {};
+      // 本地立即同步候选主键集、作品卡 chip 与侧栏成员 chip（不等 STORE_CHANGED 的 2s 节流；
+      // no-op 重复收录 changed=0 不广播时也能把未加载过的主键集补齐）
+      const uid = f.uid != null ? String(f.uid) : "";
+      if (uid) state.candidateUids.add(uid);
+      if (config.WORK_RECORD_DOMAINS.includes(state.domain)) {
+        gridRegistry.activeWorkRecordGrid().syncAuthorFlags();
+      }
+      store.notify("author-uid-sets-changed");
       const nick = f.nickname || "未知";
       // 兜底文案与 shared/domains.js DEFAULT_GROUPS 的「未分组」保持一致
       const groupName = res.groupName || "未分组";

@@ -269,6 +269,43 @@ class DomainHandlers {
     return storage.getAllKeys(this.#cfg.storeName);
   }
 
+  // 作者域按 uid 查单条档案（GET_AUTHOR_BY_UID 专用）：兼容历史数字主键与数字 uid 字段。
+  // IndexedDB 主键严格区分 string/number，只用 String(uid) 查会把数字主键记录漏掉返回 null，
+  // 上层随后把它误判为「不在关注/候选域」而把成员 chip 隐藏。单事务 getBatch 同试字符串键与
+  // 数字键（纯数字时）；两者均未命中且给定 secUid 时，才在作者域内按主页 URL / secUid 兜底
+  // 匹配一次——全表读取只在未命中兜底分支发生，主路径保持 O(1) 不扫描全表。
+  async getByUid(uid, secUid = "") {
+    if (!CONFIG.AUTHOR_RECORD_DOMAINS.includes(this.#domain)) return null;
+    const id = uid != null ? String(uid).trim() : "";
+    const sec = secUid != null ? String(secUid).trim() : "";
+    const keys = [];
+    if (id) {
+      keys.push(id);
+      if (/^\d+$/.test(id)) {
+        const n = Number(id);
+        if (Number.isFinite(n)) keys.push(n);
+      }
+    }
+    if (keys.length) {
+      const found = (await storage.getBatch(this.#cfg.storeName, keys)).find(Boolean);
+      if (found) return found;
+    }
+    if (sec) {
+      const suffix = `/user/${sec}`;
+      const all = Object.values(await storage.getAll(this.#cfg.storeName));
+      return (
+        all.find((r) => {
+          if (!r) return false;
+          if (r.secUid != null && String(r.secUid) === sec) return true;
+          if (r.sec_uid != null && String(r.sec_uid) === sec) return true;
+          const p = String(r.profileUrl || "").split("?")[0].split("#")[0].replace(/\/+$/, "");
+          return Boolean(p) && p.endsWith(suffix);
+        }) || null
+      );
+    }
+    return null;
+  }
+
   // 指定分组的主键集（导航轨「校准」按分组取 id）：走 groupId 索引、只读索引键，
   // 不反序列化记录值；空分组返回 []（调用方 toast，不登记任务）
   async getAllKeysByGroup(groupId) {

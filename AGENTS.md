@@ -175,6 +175,7 @@ inject.js（主世界）  ← window CustomEvent →  content.js（隔离世界�
 - `tests/cancel_settlement/run.mjs`：批量取消终态本地摘卡、选区修剪与任务坞唯一 toast。
 - `tests/backup_schedule/run.mjs`：自动备份调度、尾部去抖、busy 避让与 force 合并补跑无浏览器回归。
 - `tests/ui_resilience/run.mjs`：视图 `VIEW_EXPIRED` 退避/降级、隐藏页限速续拉、作者域导入响应瘦身、任务坞字段与按钮注入分批/退避回归。
+- `tests/sidebar_membership/run.mjs`：侧栏作者头关注/候选成员 chip 结构与样式、重开播种与跨域常驻、删除/主键集刷新代际保护、`STORE_CHANGED` 全域名主键集节流刷新回归。
 
 其他测试目录与探针（非无浏览器回归主入口）：
 

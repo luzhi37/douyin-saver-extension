@@ -17,8 +17,8 @@
 
 <body>
   <!-- ====== 固定顶栏：左端域切换按钮组 + 当前域名；右端为搜索/筛选/批量/工具控件簇
-       紧接「任务 / 设置」，整体靠右对齐。顶栏自身不换行（域切换恒左、任务与设置恒右），
-       空间不足时控件簇内部折行；批量操作在内容区底部工具条 ====== -->
+       紧接「任务 / 设置」，整体靠右对齐。顶栏恒单行不换行（域切换恒左、任务与设置恒右），
+       窄窗只收缩搜索场宽度；批量操作在内容区底部工具条 ====== -->
   <header id="topBar" class="flex-row">
     <div class="topbar-domain flex-row">
       <!-- 域切换按钮组（原左侧导航轨迁入）：横向纯图标 + 横向激活滑块 -->
@@ -45,7 +45,7 @@
         <span id="crumbDomain" class="crumb-domain">作品</span>
       </div>
     </div>
-    <!-- 搜索 + 域控件作为右侧控件簇整体靠右对齐；顶栏不换行，空间不足时簇内折行 -->
+    <!-- 搜索 + 域控件作为右侧控件簇整体靠右对齐；恒单行，窄窗由搜索场收缩让位 -->
     <div class="topbar-controls flex-row">
       <div class="sb-field">
         <input id="searchInput" type="text" placeholder="输入昵称或 UID" spellcheck="false" />
@@ -55,7 +55,7 @@
         </button>
         <span id="sbCount" class="sb-count"></span>
       </div>
-      <!-- 右侧尾部簇：域特定控件作为一个整体，避免控件单独换行的孤立行 -->
+      <!-- 右侧尾部簇：域特定控件与批量/工具作为不收缩整体，恒不拆散、不折行 -->
       <div class="topbar-tail flex-row">
         <span id="sbWorkFilters" class="sb-domain-filters flex-row">
           <!-- 类型/排序：图标触发器（funnel 读作筛选、↑↓ 读作排序）+ 同一套 .sb-scope-menu
@@ -325,7 +325,8 @@
         <div class="sidebar-author-meta">
           <div class="sidebar-author-name-row">
             <a id="sidebarAuthorName" class="sidebar-author-name" target="_blank" rel="noopener"></a>
-            <span id="sidebarAuthorStatus" class="sidebar-author-status hidden"></span>
+            <span id="sidebarAuthorFollowingFlag" class="sidebar-author-flag sidebar-author-flag-following hidden">关注</span>
+            <span id="sidebarAuthorCandidateFlag" class="sidebar-author-flag sidebar-author-flag-candidate hidden">候选</span>
           </div>
           <div id="sidebarAuthorSub" class="sidebar-author-sub">
             <span id="sidebarAuthorCalibrate" class="sidebar-author-calibrate hidden"></span>

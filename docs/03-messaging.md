@@ -43,8 +43,8 @@
 | `MOVE_FOLLOWINGS` / `MOVE_CANDIDATES` | `{ uids, targetGroupId }` | `{ ok: true }` |
 | `MOVE_FOLLOWINGS_SPLIT` | `{ successIds, successGroupId, invalidIds, invalidGroupId, sourceGroupId? }` | `{ ok, successMoved, invalidMoved, skipped, patched }` |
 | `MOVE_CANDIDATES_SPLIT` | `{ successIds, successGroupId, invalidIds, invalidGroupId, sourceGroupId? }` | `{ ok, successMoved, invalidMoved, skipped, patched }` |
-| `GET_AUTHOR_UID_SETS` | 无 | `{ ok, followings: uid[], candidates: uid[] }` |
-| `GET_AUTHOR_BY_UID` | `{ uid }` | `{ ok, followings: Author|null, candidates: Author|null }` |
+| `GET_AUTHOR_UID_SETS` | 无 | `{ ok, followings: string[], candidates: string[] }`（主键统一转字符串，兼容历史数字主键） |
+| `GET_AUTHOR_BY_UID` | `{ uid?, secUid? }`（至少其一） | `{ ok, followings: Author|null, candidates: Author|null }`（`uid` 统一字符串；单事务同查字符串/数字主键，未命中且有 `secUid` 时按主页标识兜底） |
 | `PATCH_AUTHOR_STATS` | `{ uid, awemeCount?, lastUpdateAt? }` | `{ ok, patched }` |
 
 关注域没有 `SAVE_FOLLOWINGS`：关注列表只由扫描/校准链路在 background 直接落库。

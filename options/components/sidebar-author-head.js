@@ -76,25 +76,45 @@ export class SidebarAuthorHead {
     this.syncMeta();
   }
 
-  // 作品型三域只有作者摘要（无计数）：按 uid 从 background 一次取关注/候选档案补头。
+  // 作品型三域只有作者摘要（无计数）：按 uid 从 background 一次取关注/候选档案补头；
+  // 旧作品 uid 可能为空但 profileUrl 带 secUid，一并传入由后台按主页标识兜底定位档案。
   // 失败静默保留摘要，不阻塞作品栏加载。
-  async hydrate(uid) {
-    if (!uid) return;
+  async hydrate(uid, secUid = "") {
+    const rawUid = uid != null ? String(uid) : "";
+    const sec = secUid != null ? String(secUid) : "";
+    if (!rawUid && !sec) return;
     const token = this.#host.loadToken();
     // 与成员资格动作的先后判别：加入/移除/主网格删除推进 revision 后，更早发起的档案
     // 回包不得再回写成员资格（否则移除后按钮会回弹成「移除候选域」）
     const revision = this.#host.membershipRevision();
-    const records = await services.loadAuthorByUid(uid);
+    const records = await services.loadAuthorByUid(rawUid, sec);
     if (!records || token !== this.#host.loadToken()) return;
     const info = this.#author;
-    if (!info || String(info.uid) !== String(uid)) return;
-    if (this.#host.membershipRevision() === revision) {
-      // 档案主键直取结果即权威成员资格：同步本地主键集（兜底推断与网格作者 chip 同源，
-      // 只增不删——移除走显式删除链路），随后按权威值收口按钮态与 chip
-      if (records.followings) state.followedUids.add(String(uid));
-      if (records.candidates) state.candidateUids.add(String(uid));
-      this.#host.syncDomainActions(Boolean(records.followings), Boolean(records.candidates));
+    if (!info || (rawUid && String(info.uid) !== rawUid)) return;
+    // 后台按 uid（含数字主键兼容）或 secUid 命中后回传字符串 uid：头部缺 uid 时回填真实主键，
+    // 让 hasUid、成员 chip、候选按钮、入库分布与后续统计回写使用同一 uid
+    const foundUid = String(records.followings?.uid || records.candidates?.uid || "");
+    let filledUid = false;
+    if (!info.uid && foundUid) {
+      info.uid = foundUid;
+      filledUid = true;
     }
+    const memberUid = String(info.uid || "");
+    if (this.#host.membershipRevision() === revision && memberUid) {
+      // 档案主键直取结果即权威成员资格：双向同步本地主键集（在域则入集、不在域则摘集，
+      // 防旧快照残留把已删作者继续显示为成员），再收口按钮态、成员 chip 与作品卡 chip
+      const followed = Boolean(records.followings);
+      const candidate = Boolean(records.candidates);
+      if (followed) state.followedUids.add(memberUid);
+      else state.followedUids.delete(memberUid);
+      if (candidate) state.candidateUids.add(memberUid);
+      else state.candidateUids.delete(memberUid);
+      this.#host.syncDomainActions(followed, candidate);
+      if (config.WORK_RECORD_DOMAINS.includes(state.domain)) {
+        this.#host.activeGrid()?.syncAuthorFlags?.();
+      }
+    }
+    if (filledUid) void this.refreshWorksGroups();
     const found = [records.candidates, records.followings].filter(Boolean);
     if (!found.length) return;
 
